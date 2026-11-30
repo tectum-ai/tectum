@@ -1,0 +1,4 @@
+{
+  "about": "The bias label table that ships with Tectum, used when fetch.bias_labels is 'default'. A local file (fetch.bias_labels: /etc/tectum/<file>.json) is layered over it: its entries add to or replace these, and null removes one. Keys are domains (subdomains match), values are short labels (at most 40 characters). This table is intentionally empty: Tectum ships no opinion about any outlet.",
+  "labels": {}
+}

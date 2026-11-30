@@ -1,0 +1,25 @@
+# Optional override: run the prebuilt images from a registry instead of building them.
+# Images are published by .github/workflows/images.yml for every release tag.
+#
+#   COMPOSE_FILE=compose.yaml:compose.images.yaml      (in .env; keep compose.gpu.yaml if it is listed)
+#   docker compose pull && docker compose up -d --no-build
+#
+# TECTUM_IMAGE_REGISTRY (default ghcr.io/tectum-ai) and TECTUM_IMAGE_TAG (default latest;
+# pin a release such as 0.1.0) choose what is pulled. Without this file nothing is pulled:
+# every image is built from the checkout.
+x-image: &image
+  pull_policy: missing
+
+services:
+  db:            {<<: *image, image: "${TECTUM_IMAGE_REGISTRY:-ghcr.io/tectum-ai}/db:${TECTUM_IMAGE_TAG:-latest}"}
+  core:          {<<: *image, image: "${TECTUM_IMAGE_REGISTRY:-ghcr.io/tectum-ai}/core:${TECTUM_IMAGE_TAG:-latest}"}
+  gateway:       {<<: *image, image: "${TECTUM_IMAGE_REGISTRY:-ghcr.io/tectum-ai}/gateway:${TECTUM_IMAGE_TAG:-latest}"}
+  reason:        {<<: *image, image: "${TECTUM_IMAGE_REGISTRY:-ghcr.io/tectum-ai}/reason:${TECTUM_IMAGE_TAG:-latest}"}
+  reason-worker: {<<: *image, image: "${TECTUM_IMAGE_REGISTRY:-ghcr.io/tectum-ai}/reason:${TECTUM_IMAGE_TAG:-latest}"}
+  fetch:         {<<: *image, image: "${TECTUM_IMAGE_REGISTRY:-ghcr.io/tectum-ai}/fetch:${TECTUM_IMAGE_TAG:-latest}"}
+  fetch-worker:  {<<: *image, image: "${TECTUM_IMAGE_REGISTRY:-ghcr.io/tectum-ai}/fetch:${TECTUM_IMAGE_TAG:-latest}"}
+  memory:        {<<: *image, image: "${TECTUM_IMAGE_REGISTRY:-ghcr.io/tectum-ai}/memory:${TECTUM_IMAGE_TAG:-latest}"}
+  sense:         {<<: *image, image: "${TECTUM_IMAGE_REGISTRY:-ghcr.io/tectum-ai}/sense:${TECTUM_IMAGE_TAG:-latest}"}
+  pulse:         {<<: *image, image: "${TECTUM_IMAGE_REGISTRY:-ghcr.io/tectum-ai}/pulse:${TECTUM_IMAGE_TAG:-latest}"}
+  arbiter:       {<<: *image, image: "${TECTUM_IMAGE_REGISTRY:-ghcr.io/tectum-ai}/arbiter:${TECTUM_IMAGE_TAG:-latest}"}
+  searxng:       {<<: *image, image: "${TECTUM_IMAGE_REGISTRY:-ghcr.io/tectum-ai}/searxng:${TECTUM_IMAGE_TAG:-latest}"}

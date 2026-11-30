@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% from "_macros.html" import unavailable %}
+{% block title %}Memory{% endblock %}
+{% block main %}
+<h1>Memory</h1>
+<form method="get" action="/memory" class="filters">
+  <label>Search <input name="q" value="{{ search }}" size="28" placeholder="words in question or answer"></label>
+  <label>Intent <select name="intent"><option value="">any</option>{% for i in ("reference", "news", "direct") %}<option value="{{ i }}"{% if i == intent %} selected{% endif %}>{{ i }}</option>{% endfor %}</select></label>
+  <label class="check"><input type="checkbox" name="expired" value="1"{% if expired %} checked{% endif %}> include expired</label>
+  <button type="submit">Show</button>
+</form>
+{% if not entries.ok %}{{ unavailable(entries, "Memory is") }}{% else %}
+<p class="hint">{{ entries.data.total|num }} entr{{ "y" if entries.data.total == 1 else "ies" }}{% if search %} matching “{{ search }}”{% endif %}.</p>
+{% if not entries.data.entries %}<p class="empty">Nothing here.</p>{% else %}
+<div class="table-wrap">
+<table>
+  <thead><tr><th class="n">Id</th><th>Question</th><th>Intent</th><th class="n">Hits</th><th>Vector</th><th>Stored</th><th>Expires</th></tr></thead>
+  <tbody>
+  {% for e in entries.data.entries %}
+  <tr{% if e.expired %} class="faded"{% endif %}>
+    <td class="n"><a href="/memory/{{ e.id }}">{{ e.id }}</a></td>
+    <td class="clip"><a href="/memory/{{ e.id }}">{{ e.query }}</a></td>
+    <td>{{ e.intent }}</td><td class="n">{{ e.hit_count }}</td>
+    <td>{% if e.embed_state == "ready" %}<span class="badge up">ready</span>{% else %}<span class="badge degraded">waiting</span>{% endif %}</td>
+    <td title="{{ e.created_at|when }}">{{ e.created_at|ago }}</td>
+    <td>{% if e.expired %}<span class="badge down">expired</span>{% else %}{{ e.expires_at|when }}{% endif %}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+<p class="pager">
+  {% if offset > 0 %}<a href="/memory?{{ query }}&amp;offset={{ [offset - size, 0]|max }}">Newer</a>{% endif %}
+  {% if offset + size < entries.data.total %}<a href="/memory?{{ query }}&amp;offset={{ offset + size }}">Older</a>{% endif %}
+</p>
+{% endif %}{% endif %}
+{% endblock %}

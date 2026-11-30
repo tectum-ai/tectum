@@ -1,0 +1,803 @@
+#!/bin/sh
+# Tectum owner commands. Run on the host, from the repository root:
+#
+#   ./tectum init [--defaults] [--force] [...]              (see ./tectum init --help)
+#   ./tectum config check | set KEY=VALUE ... | get KEY
+#   ./tectum secrets init | seal | open | rotate ...        (see ./tectum secrets --help)
+#   ./tectum lan open | keyed | status
+#   ./tectum setup [--bind ADDRESS] [--no-start]            the same, as a web page
+#
+# POSIX sh. `init` and `config` run the Python CLI (run_cli below). `secrets rotate`
+# needs only od, tr, cp, mkdir, chmod and mv.
+# `secrets init|seal|open` need sops and age (and awk), and only if you use them: a
+# plain .env works without. Secret values are never printed and never passed on a command line.
+set -eu
+umask 077
+
+DEFAULT_MODULES="gateway reason fetch memory sense arbiter pulse"
+ROOT_VARS="TECTUM_ROOT_KEY TECTUM_DB_PASSWORD TECTUM_GATEWAY_KEY"
+
+die() { printf 'tectum: %s\n' "$*" >&2; exit 1; }
+
+usage() {
+    cat <<'USAGE'
+usage: ./tectum init [--defaults] [--force] [--set KEY=VALUE ...] [--lan none|keyed|open]
+                     [--env-file PATH] [--config-file PATH] [--gateway-key LABEL ...]
+                     [extra-module ...]
+       ./tectum config check | set KEY=VALUE ... | get KEY
+       ./tectum secrets ...    (./tectum secrets --help)
+       ./tectum lan ...        (./tectum lan --help)
+       ./tectum setup [--bind ADDRESS] [--no-start] [-p PROJECT]
+
+init    First-run setup. Asks every first-run question with its default filled in, so
+        pressing Enter throughout is the same as --defaults. Writes config/tectum.yaml
+        (from tectum.example.yaml) and .env (mode 600) with a strong random secret for
+        every credential; no value is printed. Safe to run again: secrets that are set
+        are kept, placeholders are replaced, and an existing tectum.yaml is kept unless
+        --force (which backs it up first). ./tectum init --help for every option.
+config  check: validate tectum.yaml and the secrets in .env. set: change settings,
+        keeping comments and everything else in the file. get: show one.
+setup   The init questions as a web page (http://127.0.0.1:4710/setup), then start
+        the stack. Needs docker. ./tectum setup --help.
+
+init and config need Python 3.11+ with ruamel.yaml, or docker (a small image is
+built the first time). The rest of this script needs only a POSIX shell.
+USAGE
+}
+
+lan_usage() {
+    cat <<'USAGE'
+usage: ./tectum lan open [--bind ADDRESS] [--host NAME] [--env-file PATH]
+       ./tectum lan keyed [--env-file PATH]
+       ./tectum lan status [--env-file PATH]
+
+open    Every module's port answers anything on the LAN with no key (docs/LAN.md).
+        Sets TECTUM_LAN=open and TECTUM_BIND in .env. TECTUM_BIND is 0.0.0.0 (every
+        address of this host) unless --bind names one address. Every address is the
+        default because a host with two interfaces can lose one of its addresses: ports
+        bound to that one address would then answer nowhere.
+        --host sets TECTUM_LAN_HOST, the name core's /registry gives LAN callers.
+keyed   Back to keys (the default): sets TECTUM_LAN to keyed and TECTUM_BIND to 127.0.0.1.
+status  Show the three settings.
+
+Either way the gateway's edge listener (4711, TECTUM_EDGE_BIND, default 127.0.0.1)
+requires Cloudflare Access, and every LAN port refuses requests that came through
+Cloudflare. Recreate the services afterwards (docker compose ... up -d) to apply.
+USAGE
+}
+
+secrets_usage() {
+    cat <<'USAGE'
+usage: ./tectum secrets init [--key-file PATH]
+       ./tectum secrets seal [--env-file PATH] [--key-file PATH]
+       ./tectum secrets open [--env-file PATH] [--key-file PATH] [--force]
+       ./tectum secrets rotate TARGET [--env-file PATH]
+       ./tectum secrets finish-db [--env-file PATH]
+
+Optional: keep an encrypted copy of the secrets with SOPS and age, so it can live in
+git. Tectum itself only ever reads the plain .env; without these commands nothing changes.
+
+init    Create an age key OUTSIDE the repository (default:
+        $XDG_CONFIG_HOME/tectum/age.key, i.e. ~/.config/tectum/age.key; or
+        $TECTUM_AGE_KEY_FILE). Never overwrites one. Back this file up: without it
+        the sealed files cannot be opened.
+seal    Encrypt .env to .env.sops, and .env.gateway to .env.gateway.sops if it exists.
+        The .sops files hold no plain values and may be committed.
+open    Decrypt them back to .env (and .env.gateway). Refuses to replace a plain file
+        that differs unless --force is given.
+
+rotate  Replace one secret with a new random value. Nothing is printed but what to
+        restart, in order. TARGET is one of:
+          <module>            that module's secret (fetch, memory, reason, sense, pulse, ...)
+          module gateway      the gateway module's own secret
+          root                TECTUM_ROOT_KEY (core's signing and admin key)
+          db                  TECTUM_DB_PASSWORD (the database superuser); finished
+                              afterwards with ./tectum secrets finish-db
+          gateway             TECTUM_GATEWAY_KEY (the master key clients present)
+          gateway-key LABEL   one scoped client key in .env.gateway
+        The previous file is kept beside it as <file>.prev (mode 600) until the next
+        rotation, so a rotation can be undone. Remove it once everything is back up.
+USAGE
+}
+
+upper() { printf '%s' "$1" | tr 'a-z' 'A-Z'; }
+
+check_name() {  # check_name WHAT VALUE
+    case "$2" in
+        ""|[!a-z]*|*[!a-z0-9_]*) die "invalid $1: $2 (use [a-z][a-z0-9_]*)" ;;
+    esac
+    [ "${#2}" -le 32 ] || die "$1 too long: $2"
+}
+
+new_secret() {
+    # 32 random bytes as 64 hex characters.
+    s=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+    [ "${#s}" -eq 64 ] || die "could not read 32 random bytes from /dev/urandom"
+    printf '%s' "$s"
+}
+
+# real_file PATH: where a write to PATH must go. .env and .env.gateway are symlinks into
+# secrets/ (so the gateway can be given that directory and not the checkout): a write
+# replaces the file there, through a temp file and a rename, and leaves the link alone.
+real_file() {
+    p=$1 n=0
+    while [ -L "$p" ] && [ "$n" -lt 8 ]; do
+        t=$(readlink "$p") || die "cannot read the link $p"
+        case "$t" in /*) p=$t ;; *) p=$(dirname "$p")/$t ;; esac
+        n=$((n + 1))
+    done
+    printf '%s' "$p"
+}
+
+# secrets_layout CHECKOUT: secrets/ (mode 700) holds .env and .env.gateway; the checkout
+# has links to them, which compose follows. A plain file from an older install is moved
+# in unchanged. The same as siteconfig.secrets_layout, for ./tectum setup (docker only).
+secrets_layout() {
+    d=$1
+    if [ ! -d "$d/secrets" ]; then
+        [ ! -e "$d/secrets" ] || die "$d/secrets exists and is not a directory"
+        ( umask 077; mkdir "$d/secrets" ) || die "cannot create $d/secrets"
+        printf 'secrets/: created (mode 700)\n'
+    fi
+    chmod 700 "$d/secrets"
+    for name in .env .env.gateway; do
+        if [ -L "$d/$name" ]; then
+            [ "$(readlink "$d/$name")" = "secrets/$name" ] \
+                || die "$d/$name is a link to $(readlink "$d/$name"), not to secrets/$name; move that file to secrets/$name and remove the link"
+            continue
+        fi
+        if [ -e "$d/$name" ]; then
+            [ ! -e "$d/secrets/$name" ] || die "both $d/$name and $d/secrets/$name exist; keep one"
+            mv -- "$d/$name" "$d/secrets/$name" && chmod 600 "$d/secrets/$name"
+            printf '%s: moved to secrets/%s\n' "$name" "$name"
+        fi
+        ln -s "secrets/$name" "$d/$name"
+    done
+}
+
+# has_value LINE VAR: true when LINE is "VAR=<something>" other than blank or a comment.
+has_value() {
+    v=${1#"$2="}
+    case "$v" in "#"*) return 1 ;; esac
+    v=${v%%[[:space:]]#*}
+    v=${v#"${v%%[![:space:]]*}"}
+    v=${v%"${v##*[![:space:]]}"}
+    case "$v" in ""|'""'|"''") return 1 ;; esac
+    return 0
+}
+
+# ── init and config: the Python CLI (common/tectum_common/cli.py) ────────────────────
+# It needs Python 3.11+ with ruamel.yaml. Run with, in order: this checkout's dev venv
+# (make venv); a host python3 that has ruamel.yaml; or, with neither, a small image
+# built once from common/cli.Dockerfile, so the host needs nothing but docker.
+# TECTUM_CLI=venv|host|docker chooses one. A venv or python3 is used only when it can
+# import the CLI and ruamel.yaml from this checkout (probe_cli); otherwise the next one.
+
+host_timezone() {
+    tz=${TZ:-}
+    if [ -z "$tz" ] && [ -L /etc/localtime ]; then
+        tz=$(ls -l /etc/localtime 2>/dev/null | sed -n 's#.*zoneinfo/##p')
+    fi
+    if [ -z "$tz" ] && [ -r /etc/timezone ]; then tz=$(head -n 1 /etc/timezone); fi
+    printf '%s' "$tz"
+}
+
+# An NVIDIA GPU on this host, for COMPOSE_FILE (compose.gpu.yaml). Detected here and
+# passed on, because the CLI may run in a container that cannot see the host's programs.
+host_gpu() {
+    found=""
+    for g in /proc/driver/nvidia/gpus/*; do [ -e "$g" ] && found=1 && break; done
+    if [ -z "$found" ] && command -v nvidia-smi >/dev/null 2>&1 && \
+        nvidia-smi -L 2>/dev/null | grep -q '^GPU '; then
+        found=1
+    fi
+    if [ -z "$found" ]; then printf none; return; fi
+    for t in nvidia-ctk nvidia-container-cli nvidia-container-runtime; do
+        if command -v "$t" >/dev/null 2>&1; then printf nvidia; return; fi
+    done
+    printf nvidia-no-toolkit
+}
+
+# What the CLI needs, checked by importing it: Python 3.11+, ruamel.yaml, and
+# tectum_common from THIS checkout (a venv made for another checkout, or before a
+# dependency was added, imports the wrong code or fails halfway through a command).
+# Prints the reason on failure.
+cli_probe='import os, sys
+if sys.version_info < (3, 11):
+    sys.exit("Python %d.%d is older than 3.11" % sys.version_info[:2])
+try:
+    import ruamel.yaml, ruamel.yaml.comments, ruamel.yaml.error, ruamel.yaml.util
+    import tectum_common, tectum_common.siteconfig, tectum_common.firstrun, tectum_common.cli
+except ImportError as exc:
+    sys.exit("%s: %s" % (type(exc).__name__, exc))
+want = os.environ.get("TECTUM_PROBE_PKG", "")
+got = os.path.realpath(os.path.dirname(tectum_common.__file__))
+if os.path.isdir(want) and got != os.path.realpath(want):
+    sys.exit("its tectum_common is %s, not this checkout'"'"'s" % got)'
+
+probe_cli() {  # probe_cli PYTHON [PYTHONPATH]: silent and 0 when usable, else the reason
+    if [ -n "${2:-}" ]; then
+        TECTUM_PROBE_PKG="$here/common/tectum_common" PYTHONPATH="$2${PYTHONPATH:+:$PYTHONPATH}" \
+            "$1" -c "$cli_probe" 2>&1 >/dev/null | tail -n 1
+    else
+        TECTUM_PROBE_PKG="$here/common/tectum_common" "$1" -c "$cli_probe" 2>&1 >/dev/null | tail -n 1
+    fi
+}
+
+run_cli() {
+    here=$(cd "$(dirname "$0")" && pwd -P)
+    TECTUM_HOST_TZ=$(host_timezone)
+    TECTUM_HOST_GPU=${TECTUM_HOST_GPU:-$(host_gpu)}
+    export TECTUM_HOST_TZ TECTUM_HOST_GPU
+    want=${TECTUM_CLI:-auto}
+    fix="rebuild it with: rm -f $here/.venv/.installed && make -C $here venv"
+    if [ "$want" = auto ] || [ "$want" = venv ]; then
+        if [ -x "$here/.venv/bin/python" ]; then
+            why=$(probe_cli "$here/.venv/bin/python")
+            if [ -z "$why" ]; then
+                exec "$here/.venv/bin/python" -m tectum_common.cli --root "$here" "$@"
+            fi
+            [ "$want" = auto ] || die "TECTUM_CLI=venv, but $here/.venv cannot run the CLI ($why); $fix"
+            printf 'tectum: %s/.venv cannot run the CLI (%s), so it is not used.\n' "$here" "$why" >&2
+            printf 'tectum:   To use it again, %s\n' "$fix" >&2
+        elif [ "$want" = venv ]; then
+            die "TECTUM_CLI=venv, but there is no $here/.venv (make venv)"
+        fi
+    fi
+    if [ "$want" = auto ] || [ "$want" = host ]; then
+        if command -v python3 >/dev/null 2>&1; then
+            why=$(probe_cli python3 "$here/common")
+            if [ -z "$why" ]; then
+                [ "$want" = host ] || [ ! -x "$here/.venv/bin/python" ] || \
+                    printf 'tectum: using the host python3 instead.\n' >&2
+                PYTHONPATH="$here/common${PYTHONPATH:+:$PYTHONPATH}" \
+                    exec python3 -m tectum_common.cli --root "$here" "$@"
+            fi
+        else
+            why="no python3"
+        fi
+        [ "$want" = auto ] || die "TECTUM_CLI=host, but the host python3 cannot run the CLI ($why): it needs Python 3.11+ with ruamel.yaml"
+    fi
+    [ ! -x "$here/.venv/bin/python" ] || [ "$want" != auto ] || \
+        printf 'tectum: using the setup tool image (docker) instead.\n' >&2
+    command -v docker >/dev/null 2>&1 || die "init and config need Python 3.11+ with ruamel.yaml, or docker; neither was found"
+    tag=tectum-cli:$(cat "$here/common/cli.Dockerfile" | cksum | cut -d' ' -f1)
+    if ! docker image inspect "$tag" >/dev/null 2>&1; then
+        printf 'tectum: building the setup tool image (once, under a minute)\n' >&2
+        docker build -q -t "$tag" -f "$here/common/cli.Dockerfile" "$here/common" >/dev/null \
+            || die "could not build the setup tool image ($here/common/cli.Dockerfile)"
+    fi
+    # The checkout, the working directory and any --env-file/--config-file directory are
+    # mounted at their own paths, so every path means what it means on the host.
+    mounts="-v $here:$here"
+    case "$PWD/" in "$here/"*) ;; *) mounts="$mounts -v $PWD:$PWD" ;; esac
+    prev=""
+    for arg in "$@"; do
+        case "$prev" in --env-file|--config-file|--file)
+            d=$(cd "$(dirname "$arg")" 2>/dev/null && pwd -P) || die "no such directory: $(dirname "$arg")"
+            case "$d/" in "$here/"*) ;; *) mounts="$mounts -v $d:$d" ;; esac ;;
+        esac
+        case "$arg" in --env-file=*|--config-file=*|--file=*)
+            die "write $(printf '%s' "$arg" | cut -d= -f1) PATH with a space when running through docker" ;;
+        esac
+        prev=$arg
+    done
+    tty=""
+    if [ -t 0 ] && [ -t 1 ]; then tty=-t; fi
+    # shellcheck disable=SC2086  # $mounts and $tty are lists of words
+    exec docker run --rm -i $tty $mounts -w "$PWD" -u "$(id -u):$(id -g)" \
+        -e HOME=/tmp -e TECTUM_HOST_TZ -e TECTUM_HOST_GPU -e PYTHONPATH="$here/common" \
+        "$tag" python -m tectum_common.cli --root "$here" "$@"
+}
+
+# ── secrets: an optional sealed copy (SOPS + age), and rotation ─────────────────────
+
+need_tool() {  # need_tool PROGRAM WHAT-FOR
+    command -v "$1" >/dev/null 2>&1 || die "$1 not found: install it to use $2 (a plain .env works without it)"
+}
+
+default_key_file() {
+    if [ -n "${TECTUM_AGE_KEY_FILE:-}" ]; then printf '%s' "$TECTUM_AGE_KEY_FILE"; return; fi
+    [ -n "${HOME:-}" ] || die "HOME is not set; give --key-file PATH"
+    printf '%s/tectum/age.key' "${XDG_CONFIG_HOME:-$HOME/.config}"
+}
+
+# abs_path PATH: PATH made absolute, the part of it that exists resolved (symlinks too).
+# Nothing is created. A path with a ".." in it is refused: it could not be judged safely
+# before the directories it passes through exist.
+abs_path() {
+    case "/$1/" in */../*) die "the key path may not contain '..': $1" ;; esac
+    case "$1" in /*) p=$1 ;; *) p=$(pwd -P)/$1 ;; esac
+    rest=""
+    while [ ! -d "$p" ]; do
+        rest=/$(basename "$p")$rest
+        p=$(dirname "$p")
+    done
+    printf '%s%s' "$(cd "$p" && pwd -P)" "$rest"
+}
+
+# The key must not live in the repository: a sealed file next to its key is not sealed.
+# This is checked BEFORE anything is created or changed, so a refused path leaves the
+# repository exactly as it was.
+refuse_key_in_repo() {
+    repo=$(cd "$(dirname "$0")" && pwd -P)
+    case "$1" in
+        "$repo"|"$repo"/*) die "the age key may not be kept inside the repository ($1); choose a path outside it" ;;
+    esac
+}
+
+cmd_secrets_init() {
+    key_file=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --key-file) [ $# -ge 2 ] || die "--key-file needs a path"; key_file=$2; shift ;;
+            --key-file=*) key_file=${1#--key-file=} ;;
+            *) die "unknown option: $1" ;;
+        esac
+        shift
+    done
+    [ -n "$key_file" ] || key_file=$(default_key_file)
+    key_file=$(abs_path "$key_file")
+    refuse_key_in_repo "$key_file"
+    need_tool age-keygen "./tectum secrets"
+    [ ! -e "$key_file" ] || die "$key_file already exists; it is never overwritten (a new key could not open what the old one sealed)"
+    # Directories that do not exist yet are created private. One that exists is never
+    # chmodded: it may be shared with other things (a home directory, say).
+    ( umask 077; mkdir -p "$(dirname "$key_file")" ) || die "cannot create $(dirname "$key_file")"
+    # age-keygen writes the private key to the file and nothing secret to the terminal.
+    age-keygen -o "$key_file" >/dev/null 2>&1 || die "age-keygen failed"
+    chmod 600 "$key_file"
+    printf 'age key created: %s\n' "$key_file"
+    printf 'Public key (not a secret): %s\n' "$(age-keygen -y "$key_file")"
+    printf 'BACK THIS FILE UP somewhere that is not this machine. Without it the sealed\n'
+    printf 'files cannot be opened, and nobody can recover them. See docs/SECRETS.md.\n'
+}
+
+# parse the options seal and open share; sets $env_file $key_file $force
+secrets_opts() {
+    env_file=.env
+    key_file=""
+    force=no
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --env-file) [ $# -ge 2 ] || die "--env-file needs a path"; env_file=$2; shift ;;
+            --env-file=*) env_file=${1#--env-file=} ;;
+            --key-file) [ $# -ge 2 ] || die "--key-file needs a path"; key_file=$2; shift ;;
+            --key-file=*) key_file=${1#--key-file=} ;;
+            --force) force=yes ;;
+            *) die "unknown option: $1" ;;
+        esac
+        shift
+    done
+    [ -n "$key_file" ] || key_file=$(default_key_file)
+    [ -f "$key_file" ] || die "no age key at $key_file; run ./tectum secrets init (or give --key-file)"
+}
+
+cmd_secrets_seal() {
+    secrets_opts "$@"
+    need_tool sops "./tectum secrets seal"
+    need_tool age-keygen "./tectum secrets seal"
+    [ -f "$env_file" ] || die "$env_file does not exist; run ./tectum init first"
+    recipient=$(age-keygen -y "$key_file") || die "cannot read the public key from $key_file"
+    [ -n "$recipient" ] || die "cannot read the public key from $key_file"
+    for plain in "$env_file" "$(dirname "$env_file")/.env.gateway"; do
+        [ -f "$plain" ] || continue
+        sealed=$plain.sops
+        tmp=$sealed.tmp.$$
+        trap 'rm -f -- "$tmp"' EXIT INT TERM
+        # The file is named, not read here: no value passes through this script or a
+        # command line. The recipient is a public key.
+        sops --encrypt --age "$recipient" --input-type dotenv --output-type dotenv "$plain" > "$tmp" \
+            || die "sops could not encrypt $plain"
+        [ -s "$tmp" ] || die "sops wrote nothing for $plain"
+        ( umask 022; chmod 644 "$tmp" )
+        mv -f -- "$tmp" "$sealed"
+        trap - EXIT INT TERM
+        printf '%s: sealed. It holds no plain values and may be committed.\n' "$sealed"
+    done
+}
+
+# same_settings A B: true when two env files say the same thing. sops does not keep
+# blank lines, so a file that was sealed and opened again is compared without them.
+same_settings() {
+    awk 'NR == FNR { if ($0 !~ /^[ \t]*$/) a[++n] = $0; next }
+         $0 !~ /^[ \t]*$/ { if (a[++m] != $0) differ = 1 }
+         END { exit (differ || n != m) ? 1 : 0 }' "$1" "$2"
+}
+
+cmd_secrets_open() {
+    secrets_opts "$@"
+    need_tool sops "./tectum secrets open"
+    [ -f "$env_file.sops" ] || die "$env_file.sops does not exist; nothing to open"
+    for plain in "$env_file" "$(dirname "$env_file")/.env.gateway"; do
+        sealed=$plain.sops
+        [ -f "$sealed" ] || continue
+        plain=$(real_file "$plain")    # .env is a link into secrets/: write the file, keep the link
+        tmp=$plain.tmp.$$
+        trap 'rm -f -- "$tmp"' EXIT INT TERM
+        : > "$tmp"
+        chmod 600 "$tmp"
+        SOPS_AGE_KEY_FILE=$key_file sops --decrypt --input-type dotenv --output-type dotenv "$sealed" > "$tmp" \
+            || die "sops could not decrypt $sealed (is $key_file the key it was sealed with?)"
+        [ -s "$tmp" ] || die "sops wrote nothing for $sealed"
+        if [ -e "$plain" ] && ! same_settings "$tmp" "$plain"; then
+            if [ "$force" != yes ]; then
+                rm -f -- "$tmp"
+                trap - EXIT INT TERM
+                die "$plain exists and differs from the sealed copy; it was left alone. Use --force to replace it (it is kept as $plain.prev)"
+            fi
+            cp -p -- "$plain" "$plain.prev"
+            chmod 600 "$plain.prev"
+        fi
+        mv -f -- "$tmp" "$plain"
+        trap - EXIT INT TERM
+        printf '%s: opened from %s. No values were printed.\n' "$plain" "$sealed"
+    done
+}
+
+# set_var FILE VAR: give VAR a new random value in FILE. VAR must already have one
+# (rotation replaces a secret; ./tectum init creates them). The old file is kept as
+# FILE.prev. Nothing is printed.
+set_var() {
+    file=$(real_file "$1")
+    var=$2
+    [ -f "$file" ] || die "$file does not exist; run ./tectum init first"
+    tmp=$file.tmp.$$
+    trap 'rm -f -- "$tmp"' EXIT INT TERM
+    : > "$tmp"
+    chmod 600 "$tmp"
+    found=no
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in
+            "$var="*)
+                if [ "$found" = no ] && has_value "$line" "$var"; then
+                    printf '%s=%s\n' "$var" "$(new_secret)" >> "$tmp"
+                    found=yes
+                    continue
+                fi ;;
+        esac
+        printf '%s\n' "$line" >> "$tmp"
+    done < "$file"
+    if [ "$found" != yes ]; then
+        rm -f -- "$tmp"
+        trap - EXIT INT TERM
+        die "$var has no value in $file, so there is nothing to rotate; ./tectum init creates it"
+    fi
+    cp -p -- "$file" "$file.prev"
+    chmod 600 "$file.prev"
+    mv -f -- "$tmp" "$file"
+    trap - EXIT INT TERM
+}
+
+# value_of FILE VAR: VAR's value in FILE, as has_value reads it. Kept in this process only.
+value_of() {
+    v=""
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in
+            "$2="*)
+                v=${line#"$2="}
+                v=${v%%[[:space:]]#*}
+                v=${v#"${v%%[![:space:]]*}"}
+                v=${v%"${v##*[![:space:]]}"}
+                break ;;
+        esac
+    done < "$1"
+    printf '%s' "$v"
+}
+
+# put_var FILE VAR VALUE: set VAR to VALUE in FILE (replace its line, or add one), or
+# remove the line when VALUE is empty. Through a temp file and a rename; nothing printed.
+put_var() {
+    file=$(real_file "$1")
+    tmp=$file.tmp.$$
+    trap 'rm -f -- "$tmp"' EXIT INT TERM
+    : > "$tmp"
+    chmod 600 "$tmp"
+    done_it=no
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in
+            "$2="*)
+                if [ "$done_it" = no ] && [ -n "$3" ]; then
+                    printf '%s=%s\n' "$2" "$3" >> "$tmp"
+                fi
+                done_it=yes
+                continue ;;
+        esac
+        printf '%s\n' "$line" >> "$tmp"
+    done < "$file"
+    if [ "$done_it" = no ] && [ -n "$3" ]; then
+        printf '%s=%s\n' "$2" "$3" >> "$tmp"
+    fi
+    mv -f -- "$tmp" "$file"
+    trap - EXIT INT TERM
+}
+
+# rotate db: Postgres takes POSTGRES_PASSWORD only when the database is first created,
+# so a new value in .env alone would lock core out. The old value is kept as
+# TECTUM_DB_PASSWORD_PREVIOUS, which compose gives to core only: on its next start core
+# logs in with it once and sets the new password (as a SCRAM verifier). finish-db then
+# removes the old value.
+rotate_db() {
+    file=$1
+    [ -f "$file" ] || die "$file does not exist; run ./tectum init first"
+    if [ -n "$(value_of "$file" TECTUM_DB_PASSWORD_PREVIOUS)" ]; then
+        die "a database password rotation is not finished: restart core, check that /health shows no 'db' under degraded, then ./tectum secrets finish-db"
+    fi
+    old=$(value_of "$file" TECTUM_DB_PASSWORD)
+    [ -n "$old" ] || die "TECTUM_DB_PASSWORD has no value in $file, so there is nothing to rotate; ./tectum init creates it"
+    set_var "$file" TECTUM_DB_PASSWORD
+    put_var "$file" TECTUM_DB_PASSWORD_PREVIOUS "$old"
+    old=""
+    printf '%s: TECTUM_DB_PASSWORD replaced (the database superuser password). The value was not printed.\n' "$file"
+    printf 'The old one is kept as TECTUM_DB_PASSWORD_PREVIOUS until the rotation is finished,\n'
+    printf 'and %s.prev holds the file as it was; remove it once everything is back up.\n' "$(real_file "$file")"
+    printf '\nThen, in this order:\n'
+    printf '  1. docker compose up -d --no-deps core\n'
+    printf '     Core logs in with the previous password once and sets the new one; its log\n'
+    printf '     says "database superuser password changed". (--no-deps: the db container does\n'
+    printf '     not need a restart. If it is recreated later that is harmless: Postgres reads\n'
+    printf '     POSTGRES_PASSWORD only when its volume is first created.)\n'
+    printf '  2. Check core'"'"'s /health: no "db" under degraded. Then:  ./tectum secrets finish-db\n'
+    printf '  3. docker compose up -d --no-deps core\n'
+    printf 'Only core uses this password; no module needs a restart.\n'
+    printf '(Add the --profile options you normally start the stack with.)\n'
+    if [ -f "$file.sops" ]; then
+        printf '\n%s.sops still holds the OLD value. Seal again once finished:  ./tectum secrets seal\n' "$file"
+    fi
+}
+
+cmd_secrets_finish_db() {
+    env_file=.env
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --env-file) [ $# -ge 2 ] || die "--env-file needs a path"; env_file=$2; shift ;;
+            --env-file=*) env_file=${1#--env-file=} ;;
+            *) die "unknown option: $1" ;;
+        esac
+        shift
+    done
+    [ -f "$env_file" ] || die "$env_file does not exist"
+    [ -n "$(value_of "$env_file" TECTUM_DB_PASSWORD_PREVIOUS)" ] || die "no database password rotation to finish in $env_file"
+    put_var "$env_file" TECTUM_DB_PASSWORD_PREVIOUS ""
+    printf '%s: TECTUM_DB_PASSWORD_PREVIOUS removed. Restart core:  docker compose up -d --no-deps core\n' "$env_file"
+    printf 'If core had not yet set the new password, the old one is still in %s.prev.\n' "$(real_file "$env_file")"
+}
+
+# The compose services that run a module (its API and, where it has them, its workers).
+services_of() {
+    case "$1" in
+        fetch) printf 'fetch fetch-worker' ;;
+        reason) printf 'reason reason-worker' ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
+
+cmd_secrets_rotate() {
+    env_file=.env
+    target=""
+    label=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --env-file) [ $# -ge 2 ] || die "--env-file needs a path"; env_file=$2; shift ;;
+            --env-file=*) env_file=${1#--env-file=} ;;
+            -*) die "unknown option: $1" ;;
+            *)
+                if [ -z "$target" ]; then target=$1
+                elif [ -z "$label" ]; then label=$1
+                else die "too many arguments (see ./tectum secrets --help)"
+                fi ;;
+        esac
+        shift
+    done
+    [ -n "$target" ] || die "rotate what? one of: <module> | module gateway | root | db | gateway | gateway-key LABEL"
+    file=$env_file
+    case "$target" in
+        db)
+            [ -z "$label" ] || die "db takes no further argument"
+            rotate_db "$file"
+            return
+            ;;
+        root)
+            [ -z "$label" ] || die "root takes no further argument"
+            var=TECTUM_ROOT_KEY
+            what="core's signing and admin key"
+            ;;
+        gateway)
+            [ -z "$label" ] || die "gateway takes no further argument (for the module's own secret: rotate module gateway)"
+            var=TECTUM_GATEWAY_KEY
+            what="the master key clients present to the gateway"
+            ;;
+        gateway-key)
+            [ -n "$label" ] || die "gateway-key needs the key's label"
+            check_name "key label" "$label"
+            var=GATEWAY_KEY_$(upper "$label")
+            file=$(dirname "$env_file")/.env.gateway
+            what="the scoped client key \"$label\""
+            ;;
+        module)
+            [ -n "$label" ] || die "module needs a module name"
+            target=$label
+            [ "$target" != core ] || die "core has no module secret; its key is: rotate root"
+            check_name "module name" "$target"
+            var=TECTUM_SECRET_$(upper "$target")
+            what="the $target module's secret"
+            ;;
+        *)
+            [ -z "$label" ] || die "too many arguments (see ./tectum secrets --help)"
+            [ "$target" != core ] || die "core has no module secret; its key is: rotate root"
+            check_name "module name" "$target"
+            var=TECTUM_SECRET_$(upper "$target")
+            what="the $target module's secret"
+            ;;
+    esac
+    set_var "$file" "$var"
+    printf '%s: %s replaced (%s). The value was not printed.\n' "$file" "$var" "$what"
+    printf 'The previous file is %s.prev; remove it once everything is back up.\n' "$(real_file "$file")"
+    printf '\nRestart, in this order:\n'
+    case "$var" in
+        TECTUM_ROOT_KEY)
+            printf '  1. docker compose up -d core\n'
+            printf 'Nothing else needs a restart. Tokens addressed to core stop being valid; every\n'
+            printf 'module asks for a new one by itself at its next heartbeat (within 30 s).\n'
+            printf 'Anything of yours that used the old key as core'"'"'s admin key needs the new one.
+'
+            ;;
+        TECTUM_GATEWAY_KEY)
+            printf '  1. docker compose up -d gateway\n'
+            printf 'Then give the new key to every client that used the master key (read it from\n'
+            printf '%s yourself). Until then those clients get 401.\n' "$file"
+            ;;
+        GATEWAY_KEY_*)
+            printf '  1. docker compose up -d gateway\n'
+            printf 'Then give the new key to the client that uses the key labelled %s (read it\n' "$label"
+            printf 'from %s yourself). Until then that client gets 401. Other keys are unaffected.\n' "$file"
+            ;;
+        *)
+            printf '  1. docker compose up -d core            (learns the new secret and sets the\n'
+            printf '                                          module'"'"'s database password to it)
+'
+            printf '  2. docker compose up -d %s\n' "$(services_of "$target")"
+            printf 'Do step 2 straight after step 1. Until it is restarted the old %s keeps\n' "$target"
+            printf 'running on its open database connections and its current token (up to 5 min);\n'
+            printf 'new connections and new tokens are refused.\n'
+            printf 'Tokens other modules hold for %s stop being valid: the first call from each\n' "$target"
+            printf 'may fail once, then it gets a new one by itself.\n'
+            ;;
+    esac
+    printf '(Add the --profile options you normally start the stack with.)\n'
+    if [ -f "$file.sops" ]; then
+        printf '\n%s.sops still holds the OLD value. Seal again:  ./tectum secrets seal\n' "$file"
+    fi
+}
+
+cmd_lan() {
+    action=${1:-}
+    [ $# -gt 0 ] && shift
+    env_file=.env bind="" host=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --env-file) [ $# -ge 2 ] || die "--env-file needs a path"; env_file=$2; shift 2 ;;
+            --bind) [ $# -ge 2 ] || die "--bind needs an address"; bind=$2; shift 2 ;;
+            --host) [ $# -ge 2 ] || die "--host needs a name"; host=$2; shift 2 ;;
+            -h|--help) lan_usage; exit 0 ;;
+            *) die "unknown option: $1 (try ./tectum lan --help)" ;;
+        esac
+    done
+    case "$action" in
+        open|keyed|status) ;;
+        -h|--help|help|"") lan_usage; exit 0 ;;
+        *) die "unknown lan command: $action (try ./tectum lan --help)" ;;
+    esac
+    [ -f "$env_file" ] || die "$env_file not found; run ./tectum init first"
+    case "$action" in
+        open)
+            [ -n "$bind" ] || bind=0.0.0.0
+            case "$bind" in
+                *[!0-9.]*) die "--bind must be an IPv4 address: $bind" ;;
+                127.*) die "$bind is loopback: nothing on the LAN could reach it" ;;
+            esac
+            case "$host" in
+                *[!A-Za-z0-9.-]*|.*|-*) die "--host must be a DNS name: $host" ;;
+            esac
+            put_var "$env_file" TECTUM_LAN open
+            put_var "$env_file" TECTUM_BIND "$bind"
+            [ -z "$host" ] || put_var "$env_file" TECTUM_LAN_HOST "$host"
+            ;;
+        keyed)
+            put_var "$env_file" TECTUM_LAN keyed
+            put_var "$env_file" TECTUM_BIND 127.0.0.1
+            ;;
+    esac
+    printf 'TECTUM_LAN=%s\nTECTUM_BIND=%s\nTECTUM_LAN_HOST=%s\nTECTUM_EDGE_BIND=%s\n' \
+        "$(value_of "$env_file" TECTUM_LAN)" "$(value_of "$env_file" TECTUM_BIND)" \
+        "$(value_of "$env_file" TECTUM_LAN_HOST)" "$(value_of "$env_file" TECTUM_EDGE_BIND)"
+    [ "$action" = status ] || printf '%s\n' "Recreate the services to apply: docker compose ... up -d"
+}
+
+# ── setup: the web wizard (compose.setup.yaml), then the stack ───────────────────────
+
+setup_usage() {
+    cat <<'USAGE'
+usage: ./tectum setup [--bind ADDRESS] [--no-start] [-p PROJECT]
+
+The first-run questions of ./tectum init as a web page. Starts the gateway alone in
+setup mode (compose.setup.yaml) and waits. Open http://127.0.0.1:4710/setup on this
+host; it needs no code there. From another machine, give --bind 0.0.0.0 (or the LAN
+address) and enter the one-time setup code printed below (single use, 30 minutes).
+When the form is saved the wizard stops, /setup is locked (404) for good, and this
+command starts the stack: docker compose up -d --build.
+
+--bind ADDRESS  where the setup page is published (default 127.0.0.1: this host only)
+--no-start      stop after setup; do not start the stack
+-p PROJECT      the compose project to start (default: the name in compose.yaml)
+
+If Tectum is already configured the wizard says so, and the stack is started.
+USAGE
+}
+
+setup_compose() {  # setup_compose CHECKOUT ARGS...: docker compose on compose.setup.yaml
+    d=$1; shift
+    docker compose -f "$d/compose.setup.yaml" --project-directory "$d" "$@"
+}
+
+cmd_setup() {
+    here=$(cd "$(dirname "$0")" && pwd -P)
+    bind=127.0.0.1
+    start=yes
+    project=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --bind) [ $# -ge 2 ] || die "--bind needs an address"; bind=$2; shift ;;
+            --bind=*) bind=${1#--bind=} ;;
+            --no-start) start=no ;;
+            -p|--project) [ $# -ge 2 ] || die "$1 needs a name"; project=$2; shift ;;
+            -h|--help) setup_usage; return 0 ;;
+            *) die "unknown option: $1 (try ./tectum setup --help)" ;;
+        esac
+        shift
+    done
+    command -v docker >/dev/null 2>&1 || die "./tectum setup needs docker (or use ./tectum init)"
+    [ -d "$here/config" ] || ( umask 022; mkdir -p "$here/config" )
+    secrets_layout "$here"
+    TECTUM_UID=$(id -u) TECTUM_GID=$(id -g) TECTUM_SETUP_BIND=$bind TECTUM_HOST_TZ=$(host_timezone)
+    TECTUM_HOST_GPU=${TECTUM_HOST_GPU:-$(host_gpu)}
+    export TECTUM_UID TECTUM_GID TECTUM_SETUP_BIND TECTUM_HOST_TZ TECTUM_HOST_GPU
+    printf 'tectum: starting the setup page (the first time builds the gateway image, a few minutes)\n' >&2
+    rc=0
+    setup_compose "$here" up --build --abort-on-container-exit --exit-code-from gateway || rc=$?
+    setup_compose "$here" down >/dev/null 2>&1 || true
+    [ "$rc" = 0 ] || die "the setup page stopped with status $rc; nothing was started"
+    [ -f "$here/.env" ] && [ -f "$here/config/tectum.yaml" ] || die "setup was not finished; run ./tectum setup again"
+    if [ "$start" = no ]; then
+        printf 'Set up. Start it with:  docker compose up -d\n'
+        return 0
+    fi
+    printf 'tectum: starting the stack (docker compose up -d --build)\n' >&2
+    cd "$here"
+    if [ -n "$project" ]; then
+        docker compose -p "$project" up -d --build
+    else
+        docker compose up -d --build
+    fi
+}
+
+cmd_secrets() {
+    case "${1:-}" in
+        init) shift; cmd_secrets_init "$@" ;;
+        seal) shift; cmd_secrets_seal "$@" ;;
+        open) shift; cmd_secrets_open "$@" ;;
+        rotate) shift; cmd_secrets_rotate "$@" ;;
+        finish-db) shift; cmd_secrets_finish_db "$@" ;;
+        -h|--help|help|"") secrets_usage ;;
+        *) die "unknown secrets command: $1 (try ./tectum secrets --help)" ;;
+    esac
+}
+
+case "${1:-}" in
+    init|config) run_cli "$@" ;;
+    secrets) shift; cmd_secrets "$@" ;;
+    lan) shift; cmd_lan "$@" ;;
+    setup) shift; cmd_setup "$@" ;;
+    -h|--help|help|"") usage ;;
+    *) die "unknown command: $1 (try ./tectum --help)" ;;
+esac

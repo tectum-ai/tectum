@@ -1,0 +1,68 @@
+# Prebuilt images: build every Tectum service and push it to
+# ghcr.io/<owner>/<service> (ghcr.io/tectum-ai/core, .../gateway, ...).
+# Runs on a version tag (v0.1.0 -> :0.1.0 and :latest) or by hand (workflow_dispatch:
+# from a tag, the same tags; from a branch, :<branch> and :sha-<short> only, never latest).
+# Credentials: the run's own GITHUB_TOKEN, allowed packages: write below. No PAT.
+# GitHub only: Forgejo reads .forgejo/workflows/ when it exists, so it never runs this.
+name: images
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+concurrency:
+  group: images-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # fetch-worker and reason-worker run the fetch and reason images.
+          - {service: db,       context: core/db,          file: core/db/Dockerfile}
+          - {service: core,     context: .,                file: core/Dockerfile}
+          - {service: gateway,  context: .,                file: modules/gateway/Dockerfile}
+          - {service: reason,   context: .,                file: modules/reason/Dockerfile}
+          - {service: fetch,    context: .,                file: modules/fetch/Dockerfile}
+          - {service: memory,   context: .,                file: modules/memory/Dockerfile}
+          - {service: sense,    context: .,                file: modules/sense/Dockerfile}
+          - {service: pulse,    context: .,                file: modules/pulse/Dockerfile}
+          - {service: arbiter,  context: .,                file: modules/arbiter/Dockerfile}
+          - {service: searxng,  context: external/searxng, file: external/searxng/Dockerfile}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/${{ matrix.service }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+            type=ref,event=branch
+            type=sha
+          labels: |
+            org.opencontainers.image.title=tectum-${{ matrix.service }}
+            org.opencontainers.image.description=Tectum ${{ matrix.service }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.licenses=MIT
+      - uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}

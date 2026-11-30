@@ -1,0 +1,12 @@
+# Private addresses that scripts/public-export.sh accepts, and only inside test fixtures
+# (a path with a tests/ directory, or a testing.py). They are test vectors: the fetcher
+# must refuse them and the LAN guard must recognise them. Add one here on purpose.
+10.0.0.1
+10.0.0.5
+10.0.0.8
+10.0.0.9
+10.1.2.3
+10.9.9.9
+172.18.0.5
+172.18.0.9
+192.168.1.1

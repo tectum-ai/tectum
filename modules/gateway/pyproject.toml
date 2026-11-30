@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tectum-gateway"
+version = "0.1.0"
+description = "Tectum gateway: one MCP endpoint in front of every module and external MCP"
+requires-python = ">=3.11"
+license = "MIT"
+dependencies = [
+    "tectum-common",
+    "mcp>=1.12,<2",
+    "pyjwt[crypto]>=2.8",
+    "asyncssh>=2.14",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8", "pytest-asyncio>=0.24"]
+
+[tool.setuptools]
+packages = ["tectum_gateway", "tectum_gateway.connectors", "tectum_gateway.web"]

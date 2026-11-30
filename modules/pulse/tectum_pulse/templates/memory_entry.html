@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% from "_macros.html" import unavailable %}
+{% block title %}Memory entry {{ entry_id }}{% endblock %}
+{% block main %}
+<p class="crumbs"><a href="/memory">Memory</a> / entry {{ entry_id }}</p>
+{% if not entry.ok %}
+<h1>Entry {{ entry_id }}</h1>
+{{ unavailable(entry, "This entry is") }}
+{% else %}{% set e = entry.data %}
+<h1>{{ e.query }}</h1>
+<ul class="tiles">
+  <li><b>{{ e.intent }}</b> intent</li>
+  <li><b>{{ e.hit_count }}</b> hits</li>
+  <li><b>{{ e.ttl_days }}</b> day TTL</li>
+  <li><b>{{ "%.2f"|format(e.confidence) }}</b> confidence</li>
+</ul>
+<p class="hint">Stored {{ e.created_at|when }} · expires {{ e.expires_at|when }}{% if e.last_used_at %} · last used {{ e.last_used_at|ago }}{% endif %} · {{ e.source_type }}{% if e.embed_model %} · embedded with {{ e.embed_model }}{% else %} · no vector yet{% endif %}</p>
+
+<h2>Answer</h2>
+<div class="prose">{{ e.content }}</div>
+
+<h2>Provenance</h2>
+{% set p = e.provenance or {} %}
+{% if e.meta and e.meta.reason_run_id %}<p>Synthesised by reason <a href="/reason/runs/{{ e.meta.reason_run_id }}">run {{ e.meta.reason_run_id }}</a>{% if e.meta.models %} from {{ e.meta.models|join(", ") }}{% endif %}.</p>{% endif %}
+{% if not p.fetch_request_id %}<p class="empty">No fetched sources are linked to this entry.</p>
+{% else %}
+<p>Built from fetch request {{ p.fetch_request_id }}{% if p.fetch_document_ids %}, documents {{ p.fetch_document_ids|join(", ") }}{% endif %}.</p>
+{% if sources and not sources.ok %}{{ unavailable(sources, "The source list is") }}
+{% elif sources %}
+<div class="table-wrap">
+<table>
+  <thead><tr><th class="n">Doc</th><th>Type</th><th>Title</th><th>URL</th><th>Fetched</th><th>Hash</th></tr></thead>
+  <tbody>
+  {% for d in sources.data.documents if not wanted or d.id in wanted %}
+  <tr><td class="n">{{ d.id }}</td><td>{{ d.source_type }}</td><td class="clip">{{ d.title }}</td><td class="clip"><code>{{ d.url }}</code></td><td>{{ d.fetched_at|when }}</td><td><code>{{ (d.content_sha256 or "")[:12] }}</code></td></tr>
+  {% else %}<tr><td colspan="6" class="empty">The linked documents are no longer stored.</td></tr>{% endfor %}
+  </tbody>
+</table>
+</div>
+<p class="hint">URLs are shown as text, not links: they were fetched from the internet and are not vouched for.</p>
+{% endif %}{% endif %}
+
+<h2>Delete</h2>
+{% if session.can_write %}
+<form method="post" action="/memory/{{ e.id }}/delete" class="danger" data-confirm="Delete this memory entry? This cannot be undone.">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <button type="submit" class="destructive">Delete this entry</button>
+  <span class="hint">Deletion is permanent.</span>
+</form>
+{% else %}<p class="hint">A scoped key is read-only: log in with the master key to delete.</p>{% endif %}
+{% endif %}
+{% endblock %}

@@ -1,0 +1,16 @@
+# Optional override: lets the arbiter container read the model host's cards.
+# Needs the NVIDIA container runtime on the docker host.
+#
+#   docker compose -f compose.yaml -f compose.gpu.yaml --profile arbiter up -d
+#
+# Without it the arbiter still runs; it reports `nvidia_smi` under degraded and works
+# from the model server's own numbers.
+services:
+  arbiter:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [utility]   # nvidia-smi only; the arbiter computes nothing

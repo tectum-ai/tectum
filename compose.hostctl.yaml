@@ -1,0 +1,22 @@
+# Optional override: lets the arbiter container stop and start the image service on the
+# docker host through the host control socket that deploy/host/model-host installs.
+#
+#   docker compose -f compose.yaml -f compose.gpu.yaml -f compose.hostctl.yaml --profile arbiter up -d
+#
+# or, once, in .env:  COMPOSE_FILE=compose.yaml:compose.gpu.yaml:compose.hostctl.yaml
+#
+# The socket's group is tectum-hostctl; TECTUM_HOSTCTL_GID is its number on the host
+# (getent group tectum-hostctl). Then set, in tectum.yaml:
+#
+#   arbiter:
+#     comfyui:
+#       control_socket: /run/tectum-hostctl/hostctl.sock
+#
+# The socket can do three things: report, stop and start one unit (and refuses a stop
+# while the service has work queued), and read the journal of a few units.
+services:
+  arbiter:
+    group_add:
+      - "${TECTUM_HOSTCTL_GID:?set TECTUM_HOSTCTL_GID to the gid of the tectum-hostctl group}"
+    volumes:
+      - /run/tectum-hostctl:/run/tectum-hostctl

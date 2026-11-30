@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% from "_macros.html" import unavailable %}
+{% block title %}{{ unit }} on {{ host }}{% endblock %}
+{% block main %}
+<p><a href="/hosts">&larr; Hosts</a></p>
+<h1><code>{{ unit }}</code> on {{ host }}</h1>
+{% if missing %}
+<p class="empty">There is no such host in <code>pulse.hosts</code>, or that is not a unit name.</p>
+{% else %}
+{% if not result.ok %}{{ unavailable(result, "The host agent is") }}{% endif %}
+{% set d = diag %}
+
+{% if d.failure %}
+<section class="problem red static">
+  <strong>{{ "Failed start" if d.failure.current else "Last failed start" }}{% if d.failure.attempts %} (attempt {{ d.failure.attempts }}){% endif %}</strong>
+  <span>{{ d.failure.reason }}</span>
+  <span class="muted">{{ d.failure.at|when if d.failure.at else "" }}{% if d.failure.current and d.failure.retry_at %}; next try {{ d.failure.retry_at|when }}{% endif %}. Recorded by the GPU arbiter.</span>
+</section>
+{% if d.failure.journal %}
+<h2>Journal at the time of the failure</h2>
+<pre class="journal">{% for line in d.failure.journal %}{{ line }}
+{% endfor %}</pre>
+{% endif %}
+{% endif %}
+
+{% if result.ok %}
+<h2>State</h2>
+{% if not d.found %}<p class="empty">The host does not know this unit.</p>{% else %}
+<dl class="facts">
+  <dt>State</dt><dd><span class="badge {{ 'up' if d.active == 'active' else ('failed' if d.active == 'failed' else 'degraded') }}">{{ d.active }}{% if d.sub %} ({{ d.sub }}){% endif %}</span>{% if d.result and d.result != "success" %} <span class="muted">result: {{ d.result }}{% if d.exit_status %}, exit status {{ d.exit_status }}{% endif %}</span>{% endif %}</dd>
+  <dt>Last (re)start</dt><dd>{{ d.started or "-" }}</dd>
+  <dt>Last stop</dt><dd>{{ d.stopped or "-" }}</dd>
+  <dt>Restarts by systemd</dt><dd>{{ d.restarts if d.restarts is not none else "-" }}</dd>
+  <dt>Memory</dt><dd>{% if d.memory_gb is not none %}{{ d.memory_gb|num(2) }} GB{% else %}-{% endif %}{% if d.memory_max_gb %} of at most {{ d.memory_max_gb|num(1) }} GB{% endif %}</dd>
+</dl>
+{% endif %}
+
+<h2>Last errors</h2>
+{% if d.errors %}<pre class="journal">{% for line in d.errors %}{{ line }}
+{% endfor %}</pre>{% else %}<p class="empty">No error-level lines in its journal.</p>{% endif %}
+
+<h2>Journal (last {{ d.journal|length }} lines)</h2>
+{% if d.journal %}<pre class="journal">{% for line in d.journal %}{{ line }}
+{% endfor %}</pre>{% else %}<p class="empty">Nothing in its journal.</p>{% endif %}
+{% endif %}
+{% endif %}
+{% endblock %}

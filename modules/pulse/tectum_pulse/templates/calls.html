@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% from "_macros.html" import unavailable %}
+{% block title %}Calls{% endblock %}
+{% block main %}
+<h1>Calls</h1>
+<form method="get" action="/calls" class="filters">
+  <label>Window <select name="window">{% for w in windows %}<option value="{{ w }}"{% if w == window %} selected{% endif %}>last {{ w }}</option>{% endfor %}</select></label>
+  <label>Group by <select name="group">{% for value, label in groupings.items() %}<option value="{{ value }}"{% if value == group %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+  <label>Target <input name="target" value="{{ filters.target }}" size="10"></label>
+  <label>Tool <input name="tool" value="{{ filters.tool }}" size="12"></label>
+  <label>Caller <input name="caller" value="{{ filters.caller }}" size="10"></label>
+  <label>Result <select name="ok"><option value="">any</option><option value="true"{% if ok == "true" %} selected{% endif %}>ok</option><option value="false"{% if ok == "false" %} selected{% endif %}>failed</option></select></label>
+  <button type="submit">Show</button>
+</form>
+
+<h2>Summary</h2>
+{% if not summary.ok %}{{ unavailable(summary, "Call analytics are") }}{% else %}
+{% set t = summary.data.total %}
+<ul class="tiles">
+  <li><b>{{ t.calls|num }}</b> calls</li>
+  <li class="{{ 'down' if t.errors else '' }}"><b>{{ t.errors|num }}</b> errors</li>
+  <li><b>{{ t.error_rate|pct }}</b> error rate</li>
+  <li><b>{{ t.latency_ms.p50|num }} ms</b> p50</li>
+  <li><b>{{ t.latency_ms.p95|num }} ms</b> p95</li>
+</ul>
+{% if summary.data.truncated %}<p class="hint">More groups exist than are shown.</p>{% endif %}
+{% if not groups %}<p class="empty">No calls in this window.</p>{% else %}
+<div class="table-wrap">
+<table>
+  <thead><tr>{% for col in group_cols %}<th>{{ col|capitalize }}</th>{% endfor %}<th class="n">Calls</th><th>Volume</th><th class="n">Errors</th><th class="n">Error rate</th><th class="n">p50 ms</th><th class="n">p95 ms</th><th>p95</th></tr></thead>
+  <tbody>
+  {% for g in groups %}
+  <tr>
+    {% for col in group_cols %}<td>{{ g[col] }}</td>{% endfor %}
+    <td class="n">{{ g.calls|num }}</td><td>{{ bar(g.calls, top) }}</td>
+    <td class="n">{{ g.errors|num }}</td>
+    <td class="n{% if g.error_rate and g.error_rate > 0 %} warn{% endif %}">{{ g.error_rate|pct }}</td>
+    <td class="n">{{ g.latency_ms.p50|num }}</td><td class="n">{{ g.latency_ms.p95|num }}</td>
+    <td>{{ bar(g.latency_ms.p95 or 0, slowest, "bar-fill slow") }}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endif %}{% endif %}
+
+<h2>Recent calls</h2>
+{% if not recent.ok %}{{ unavailable(recent, "The call log is") }}{% else %}
+{% if not recent.data.entries %}<p class="empty">No calls match.</p>{% else %}
+<div class="table-wrap">
+<table>
+  <thead><tr><th>When</th><th>Caller</th><th>Target</th><th>Tool</th><th>Result</th><th class="n">ms</th><th class="n">In</th><th class="n">Out</th></tr></thead>
+  <tbody>
+  {% for e in recent.data.entries %}
+  <tr>
+    <td title="{{ e.at|when }}">{{ e.at|ago }}</td><td>{{ e.caller }}</td><td>{{ e.target }}</td><td>{{ e.tool }}</td>
+    <td>{% if e.ok %}<span class="badge up">ok</span>{% else %}<span class="badge down">{{ e.error_kind or "failed" }}</span>{% endif %}</td>
+    <td class="n">{{ e.latency_ms|num }}</td><td class="n">{{ e.bytes_in|num }}</td><td class="n">{{ e.bytes_out|num }}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% if next_query %}<p class="pager"><a href="/calls?{{ next_query }}">Older calls</a></p>{% endif %}
+{% endif %}{% endif %}
+{% endblock %}

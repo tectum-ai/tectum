@@ -1,0 +1,100 @@
+{% extends "base.html" %}
+{% from "_macros.html" import unavailable, badge %}
+{% block title %}Reason{% endblock %}
+{% block main %}
+<h1>Reason</h1>
+
+<h2>Ask</h2>
+{% if not picker.ok %}{{ unavailable(picker, "The model list is") }}
+{% elif not chooser.rows %}<p class="empty">No models to choose from: reason found none on the model host.</p>
+{% elif not session.can_write %}<p class="hint">This key is read-only: asking a question needs the master key.</p>
+{% else %}
+<form method="post" action="/reason/ask" class="ask">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  {% if ask.problem %}<div class="notice bad" role="alert">{{ ask.problem }}</div>{% endif %}
+  <label class="question">Question
+    <textarea name="question" rows="2" maxlength="2000" required spellcheck="true">{{ ask.question }}</textarea></label>
+  <fieldset class="picker" data-counts="{{ chooser.counts|join(',') }}">
+    <legend>Contributors</legend>
+    <p class="hint">Pick {{ chooser.counts_text }} (odd, so a vote can break a tie); {{ chooser.count }} by default.
+      Selected at first: the configured contributors. Every model on the model host is listed; the
+      unselected ones are dimmed. Contributors answer one at a time.
+      <span class="pick-count" aria-live="polite"></span></p>
+    <div class="picks">
+    {% for r in chooser.rows %}
+      <label class="pick{% if not r.checked %} off{% endif %}{% if r.missing %} missing{% endif %}"><input type="checkbox" name="model" value="{{ r.model }}"{% if r.checked %} checked{% endif %}{% if r.missing %} disabled{% endif %}>
+        <span class="name">{{ r.model }}</span>
+        <span class="meta">{% if r.size_gb is not none %}{{ "%.1f"|format(r.size_gb) }} GB{% endif %}
+          {% if r.missing %}<span class="tag warn">missing: configured, not on the model host</span>{% endif %}
+          {% if r.configured and not r.missing %}<span class="tag">configured</span>{% endif %}
+          {% if r.fits_one_gpu is sameas false %}<span class="tag warn">does not fit on one GPU{% if chooser.card_gb %} ({{ chooser.card_gb|num }} GB){% endif %}</span>{% endif %}
+          {% if r.over_cap %}<span class="tag warn">over the size cap</span>{% endif %}</span>
+      </label>
+    {% endfor %}
+    </div>
+    {% for n in chooser.notes %}<p class="hint">{{ n }}</p>{% endfor %}
+  </fieldset>
+  <label class="synth">Synthesis model
+    <select name="synthesis_model" required>{% if chooser.synthesis not in chooser.names %}<option value="">choose one</option>{% endif %}{% for n in chooser.names %}<option value="{{ n }}"{% if n == chooser.synthesis %} selected{% endif %}>{{ n }}</option>{% endfor %}</select>
+    <span class="hint">Writes the final answer from the claim table. Separate from the contributors.</span></label>
+  <button type="submit">Ask</button>
+</form>
+{% endif %}
+
+<h2>Runs</h2>
+<form method="get" action="/reason" class="filters">
+  <label>State <select name="state"><option value="">any</option>{% for s in ("queued", "running", "done", "failed") %}<option value="{{ s }}"{% if s == state %} selected{% endif %}>{{ s }}</option>{% endfor %}</select></label>
+  <input type="hidden" name="model" value="{{ model }}"><input type="hidden" name="topic" value="{{ topic }}">
+  <button type="submit">Show</button>
+</form>
+{% if not runs.ok %}{{ unavailable(runs, "The run list is") }}{% else %}
+{% if not runs.data.runs %}<p class="empty">No runs{% if state %} in state {{ state }}{% endif %}.</p>{% else %}
+<div class="table-wrap">
+<table>
+  <thead><tr><th class="n">Run</th><th>Question</th><th>State</th><th>Source</th><th class="n">Answers</th><th class="n">Agreement</th><th class="n">Contested</th><th>Asked</th></tr></thead>
+  <tbody>
+  {% for r in runs.data.runs %}
+  <tr>
+    <td class="n"><a href="/reason/runs/{{ r.id }}">{{ r.id }}</a></td>
+    <td class="clip"><a href="/reason/runs/{{ r.id }}">{{ r.question }}</a></td>
+    <td>{% if r.busy is mapping %}{{ badge("queued") }} <span class="wait">{{ r.busy|busy_line("") }}</span>{% if r.busy|busy_reason %}<br><span class="muted wait">{{ r.busy|busy_reason }}</span>{% endif %}{% else %}{{ badge(r.state) }}{% endif %}</td><td>{{ r.source }}</td>
+    <td class="n">{{ r.answers }}</td>
+    <td class="n">{{ "%.2f"|format(r.agreement) if r.agreement is not none else "-" }}</td>
+    <td class="n{% if r.contested %} warn{% endif %}">{{ r.contested }}</td>
+    <td title="{{ r.created_at|when }}">{{ r.created_at|ago }}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+<p class="pager">
+  {% if offset > 0 %}<a href="/reason?state={{ state }}&amp;offset={{ [offset - size, 0]|max }}">Newer</a>{% endif %}
+  {% if runs.data.runs|length == size %}<a href="/reason?state={{ state }}&amp;offset={{ offset + size }}">Older</a>{% endif %}
+</p>
+{% endif %}{% endif %}
+
+<h2>Model drift over time</h2>
+<p class="hint">Drift is how far a model's answer sat from the middle of the group in a run: 0 means at the centre. A model that is often far out, or makes many claims nobody else makes, is worth a look.</p>
+{% if not drift.ok %}{{ unavailable(drift, "Drift history is") }}{% else %}
+<form method="get" action="/reason" class="filters">
+  <label>Model <select name="model"><option value="">all</option>{% for m in models %}<option value="{{ m }}"{% if m == model %} selected{% endif %}>{{ m }}</option>{% endfor %}{% if model and model not in models %}<option value="{{ model }}" selected>{{ model }}</option>{% endif %}</select></label>
+  <label>Topic <select name="topic"><option value="">all</option>{% for t in topics %}<option value="{{ t }}"{% if t == topic %} selected{% endif %}>{{ t }}</option>{% endfor %}{% if topic and topic not in topics %}<option value="{{ topic }}" selected>{{ topic }}</option>{% endif %}</select></label>
+  <input type="hidden" name="state" value="{{ state }}">
+  <button type="submit">Show</button>
+</form>
+{% if not drift.data.history %}<p class="empty">No drift recorded yet{% if model or topic %} for this filter{% endif %}.</p>{% else %}
+<figure>{{ chart }}
+  <figcaption class="legend">{% for m in models %}<span><i class="swatch series-{{ loop.index0 % 8 }}"></i>{{ m }}</span>{% endfor %}</figcaption>
+</figure>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Model</th><th class="n">Runs</th><th class="n">Mean drift</th><th class="n">Max drift</th><th class="n">Solo claims</th><th class="n">Contested claims</th><th class="n">All claims</th></tr></thead>
+  <tbody>
+  {% for s in drift.data.summary %}
+  <tr><td>{{ s.model }}</td><td class="n">{{ s.runs }}</td><td class="n">{{ "%.4f"|format(s.mean_drift) }}</td><td class="n">{{ "%.4f"|format(s.max_drift) }}</td><td class="n">{{ s.solo_claims }}</td><td class="n">{{ s.contested_claims }}</td><td class="n">{{ s.total_claims }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endif %}{% endif %}
+{% endblock %}

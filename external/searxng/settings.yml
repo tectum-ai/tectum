@@ -1,0 +1,21 @@
+# SearXNG settings for the bundled search service (compose profile `search`).
+# It is reachable only on the compose network and is used by the fetch module
+# to find pages to read. Everything not set here keeps the SearXNG default.
+use_default_settings: true
+
+general:
+  instance_name: tectum-search
+  enable_metrics: false
+  # Wikipedia, Wikidata and OpenStreetMap refuse to load without a contact URL, which
+  # SearXNG sends in their User-Agent. The project's page is a contact that names no one;
+  # set SEARXNG_CONTACT_URL on the searxng service to use your own.
+  contact_url: https://github.com/tectum-ai/tectum
+
+search:
+  formats: [html, json]     # fetch uses the JSON API
+  safe_search: 0
+
+server:
+  limiter: false            # internal use only: no bot detection needed, no Valkey
+  public_instance: false
+  image_proxy: false

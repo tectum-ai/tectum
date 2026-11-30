@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% from "_macros.html" import unavailable %}
+{% block title %}Config: {{ section }}{% endblock %}
+{% macro render(fields) %}
+{% for f in fields %}
+{% if f.kind == "group" %}
+<fieldset><legend>{{ f.label }}</legend>{% if f.description %}<p class="hint">{{ f.description }}</p>{% endif %}{{ render(f.children) }}</fieldset>
+{% else %}
+<div class="field">
+  <label for="f-{{ f.path }}">{{ f.label }}{% if not f.in_file %} <span class="tag">default</span>{% endif %}</label>
+  {% if f.kind == "bool" %}
+    <input type="hidden" name="seen.{{ f.path }}" value="1">
+    <input type="checkbox" id="f-{{ f.path }}" name="f.{{ f.path }}" value="true"{% if f.value %} checked{% endif %}>
+  {% elif f.kind == "enum" %}
+    <select id="f-{{ f.path }}" name="f.{{ f.path }}">{% for c in f.choices %}<option value="{{ c }}"{% if c == f.value %} selected{% endif %}>{{ c }}</option>{% endfor %}</select>
+  {% elif f.kind in ("int", "number") %}
+    <input type="number" id="f-{{ f.path }}" name="f.{{ f.path }}" value="{{ f.text }}" step="{{ 'any' if f.kind == 'number' else '1' }}"{% if f.minimum is not none %} min="{{ f.minimum }}"{% endif %}{% if f.maximum is not none %} max="{{ f.maximum }}"{% endif %}>
+  {% elif f.kind == "list" %}
+    <textarea id="f-{{ f.path }}" name="f.{{ f.path }}" rows="{{ [[(f.value or [])|length + 1, 2]|max, 10]|min }}" spellcheck="false">{{ f.text }}</textarea><span class="hint">One per line.</span>
+  {% elif f.kind == "json" %}
+    <textarea id="f-{{ f.path }}" name="f.{{ f.path }}" rows="4" spellcheck="false">{{ f.text }}</textarea><span class="hint">JSON.</span>
+  {% else %}
+    <input type="text" id="f-{{ f.path }}" name="f.{{ f.path }}" value="{{ f.text }}" spellcheck="false">
+  {% endif %}
+  {% if f.description %}<p class="hint">{{ f.description }}</p>{% endif %}
+</div>
+{% endif %}
+{% endfor %}
+{% endmacro %}
+{% block main %}
+<p class="crumbs"><a href="/config">Config</a> / {{ section }}</p>
+<h1>{{ section }}</h1>
+{% if not current.ok %}{{ unavailable(current, "The current settings are") }}{% endif %}
+{% if not schema %}
+<p class="empty">No module that is running publishes a settings form for <code>{{ section }}</code>.</p>
+{% if current_yaml %}<pre class="yaml">{{ current_yaml }}</pre>{% endif %}
+{% else %}
+{% if made %}
+<section class="card" id="snippet">
+  <h2>Snippet</h2>
+  {% if problems %}<div class="notice bad" role="alert"><strong>Not produced:</strong><ul>{% for p in problems %}<li>{{ p }}</li>{% endfor %}</ul></div>
+  {% else %}
+  <p>{% if changes %}{{ changes|length }} setting{{ "s" if changes|length != 1 }} changed: {{ changes|join(", ") }}.{% else %}Nothing was changed; this is the section as it is.{% endif %}
+     Replace the <code>{{ section }}:</code> section of <code>tectum.yaml</code> with this. Nothing has been written.</p>
+  <pre class="yaml" id="snippet-text">{{ snippet }}</pre>
+  <button type="button" class="quiet" data-copy="snippet-text">Copy</button>
+  {% endif %}
+</section>
+{% endif %}
+<form method="get" action="/config/{{ section }}#snippet" class="settings">
+  <input type="hidden" name="make" value="1">
+  {{ render(fields) }}
+  <button type="submit">Make YAML snippet</button>
+  <span class="hint">This only produces text to paste. It does not change any setting.</span>
+</form>
+{% endif %}
+{% endblock %}

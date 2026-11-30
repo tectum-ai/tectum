@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% from "_macros.html" import unavailable %}
+{% block title %}Config{% endblock %}
+{% block main %}
+<h1>Config</h1>
+<p class="hint">A read-only view of <code>tectum.yaml</code> as core serves it. Nothing here writes the file. Use a section's form to produce a snippet, then paste it into <code>tectum.yaml</code> yourself; core picks the change up on its own.</p>
+{% if not listing.ok %}{{ unavailable(listing, "The configuration is") }}{% else %}
+{% if listing.data.stale %}<p class="notice bad">core could not read the current <code>tectum.yaml</code>; this is the last good copy.</p>{% endif %}
+{% for s in sections %}
+<section class="card">
+  <h2 id="{{ s.name }}">{{ s.name }}{% if s.name in forms_for %} <a class="action" href="/config/{{ s.name }}">Edit as a form</a>{% endif %}</h2>
+  {% if not s.result.ok %}{{ unavailable(s.result, "This section is") }}{% else %}
+  {% if s.unresolved %}<p class="notice warn">Names that match no entry in <code>models.endpoints</code>: {{ s.unresolved|join(", ") }}</p>{% endif %}
+  <pre class="yaml">{{ s.yaml }}</pre>{% endif %}
+</section>
+{% else %}<p class="empty">tectum.yaml has no sections.</p>{% endfor %}
+{% if absent %}
+<h2>Modules running on defaults</h2>
+<p class="hint">These modules have settings but no section in <code>tectum.yaml</code>.</p>
+<ul>{% for name in absent %}<li><a href="/config/{{ name }}">{{ name }}</a></li>{% endfor %}</ul>
+{% endif %}
+{% endif %}
+{% endblock %}

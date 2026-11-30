@@ -1,0 +1,12 @@
+# Keep secrets and local state out of every build context.
+.env
+.env.*
+tectum.yaml
+.git
+.venv
+_ref
+.reports
+data
+**/__pycache__
+**/*.pyc
+.pytest_cache

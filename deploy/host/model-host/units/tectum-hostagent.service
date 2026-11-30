@@ -1,0 +1,24 @@
+[Unit]
+Description=Tectum host agent (read-only status on the LAN)
+After=network.target
+
+[Service]
+EnvironmentFile=/etc/tectum/model-host.env
+ExecStart=/usr/bin/python3 /usr/local/lib/tectum-model-host/hostagent.py
+# A static account: a DynamicUser cannot reach the system bus on some hosts, and then
+# systemctl show (unit state) fails.
+User=tectum-agent
+Group=tectum-agent
+SupplementaryGroups=systemd-journal
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+MemoryMax=256M
+OOMScoreAdjust=-500
+SyslogIdentifier=tectum-hostagent
+
+[Install]
+WantedBy=multi-user.target

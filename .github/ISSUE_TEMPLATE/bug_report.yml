@@ -1,0 +1,81 @@
+name: Bug report
+description: Something in Tectum does not work as documented.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time. **Security problems do not go here**: report them
+        privately (see the link on the previous page, or `SECURITY.md`).
+
+        Before pasting anything, remove keys, tokens, passwords, host names and
+        addresses. Placeholders such as `tectum-host.example` and `192.0.2.10` are fine.
+  - type: dropdown
+    id: part
+    attributes:
+      label: Which part?
+      options:
+        - core
+        - gateway
+        - reason
+        - fetch
+        - memory
+        - sense
+        - arbiter
+        - pulse
+        - install / compose / ./tectum CLI
+        - docs
+        - not sure
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you saw, including any error message.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The smallest set of steps, commands or config that shows it.
+      placeholder: |
+        1. ./tectum lan open --host tectum-host.example
+        2. curl http://tectum-host.example:4710/health
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: A release tag, or the commit (`git rev-parse --short HEAD`).
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, Docker and compose versions, the model server (Ollama or an OpenAI-compatible API) and whether it runs on the same host.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: "`docker compose logs <service> --tail 100`, or the `/health` output. Secrets and site names removed."
+      render: shell
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched the existing issues.
+          required: true
+        - label: The text above contains no keys, passwords, real host names or addresses.
+          required: true

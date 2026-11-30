@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% from "_macros.html" import unavailable, badge %}
+{% block title %}Run {{ run_id }}{% endblock %}
+{% block main %}
+<p class="crumbs"><a href="/reason">Reason</a> / run {{ run_id }}</p>
+{% if not report.ok %}
+<h1>Run {{ run_id }}</h1>
+{{ unavailable(report, "This run's divergence report is") }}
+{% else %}{% set r = report.data %}
+<h1>{{ r.question }}</h1>
+<ul class="tiles">
+  <li>{{ badge(r.state) }}</li>
+  <li><b>{{ r.answers|selectattr("ok")|list|length }}</b> of {{ r.answers|length }} answered</li>
+  <li><b>{{ "%.2f"|format(r.agreement) if r.agreement is not none else "-" }}</b> agreement</li>
+  {% for label in labels %}{% if r.claim_counts[label] %}<li class="label-{{ label }}"><b>{{ r.claim_counts[label] }}</b> {{ label }}</li>{% endif %}{% endfor %}
+</ul>
+<p class="hint">Source: {{ r.source }}{% if r.topic %} · topic: {{ r.topic }}{% endif %} · intent: {{ r.intent }}{% if r.similarity_method == "lexical" %} · <span class="tag warn">similarity by shared wording only (no embedding model)</span>{% endif %}</p>
+{% if r.notes %}<details{% if r.state != "done" %} open{% endif %}><summary>{{ r.notes|length }} note{{ "s" if r.notes|length != 1 }} on this run</summary><ul>{% for n in r.notes %}<li>{{ n }}</li>{% endfor %}</ul></details>{% endif %}
+
+<h2>Synthesis</h2>
+{% if r.synthesis %}
+<div class="prose">{{ r.synthesis }}</div>
+<p class="hint">Written {% if r.synthesis_method == "model" %}by {{ r.synthesis_model }} from the claim table{% elif r.synthesis_method == "template" %}by template from the claim table (the synthesis model did not answer){% else %}from memory{% endif %}.</p>
+{% else %}<p class="empty">No synthesis yet.</p>{% endif %}
+
+<h2>Claims</h2>
+{% if not r.claims %}<p class="empty">No claims recorded for this run.</p>{% else %}
+<div class="table-wrap">
+<table class="claims">
+  <thead><tr><th>Label</th><th>Claim</th><th>Backed by</th>{% for m in models %}<th class="model">{{ m }}</th>{% endfor %}</tr></thead>
+  <tbody>
+  {% for label in labels %}{% for c in r.claims if c.label == label %}
+  <tr class="label-{{ c.label }}">
+    <td><span class="badge label {{ c.label }}">{{ c.label }}</span></td>
+    <td>{{ c.claim }}{% if c.contradicts %}<div class="hint">contradicts claim{{ "s" if c.contradicts|length > 1 }} {% for i in c.contradicts %}#{{ i + 1 }}{{ ", " if not loop.last }}{% endfor %}</div>{% endif %}
+      {% if c.wordings and c.wordings|length > 1 %}<details><summary>#{{ c.cluster + 1 }} · each model's wording</summary><ul>{% for w in c.wordings %}<li><b>{{ w.model }}:</b> {{ w.claim }}</li>{% endfor %}</ul></details>{% else %}<div class="hint">#{{ c.cluster + 1 }}</div>{% endif %}</td>
+    <td class="n">{{ c.support }} of {{ c.answered }}</td>
+    {% for m in models %}<td class="mark {{ 'yes' if m in c.models else 'no' }}">{{ "yes" if m in c.models else "" }}</td>{% endfor %}
+  </tr>
+  {% endfor %}{% endfor %}
+  </tbody>
+</table>
+</div>
+{% endif %}
+
+<h2>Similarity between answers</h2>
+{% if models|length < 2 %}<p class="empty">Fewer than two answers: nothing to compare.</p>{% else %}
+<div class="table-wrap">
+<table class="matrix">
+  <thead><tr><th></th>{% for m in models %}<th>{{ m }}</th>{% endfor %}<th class="n">Drift</th></tr></thead>
+  <tbody>
+  {% for a in models %}
+  <tr><th scope="row">{{ a }}</th>
+    {% for b in models %}{% if a == b %}<td class="sim-self">-</td>{% else %}{% set v = matrix.get(a, {}).get(b) %}<td class="{{ sim_class(v) }}">{{ "%.2f"|format(v) if v is not none else "" }}</td>{% endif %}{% endfor %}
+    <td class="n">{% for d in r.model_drift if d.model == a %}{{ "%.4f"|format(d.drift) }}{% endfor %}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endif %}
+
+<h2>Answers, side by side</h2>
+<div class="answers">
+  {% for a in r.answers %}
+  <article class="answer{% if not a.ok %} failed{% endif %}">
+    <h3>{{ a.model }}</h3>
+    <p class="hint">{% if a.ok %}{{ a.duration_ms|num }} ms{% if a.tokens_out %} · {{ a.tokens_out }} tokens{% endif %}{% if a.drift is not none %} · drift {{ "%.4f"|format(a.drift) }}{% endif %}{% else %}did not answer{% if a.duration_ms %} after {{ a.duration_ms|num }} ms{% endif %}{% endif %}{% if a.endpoint %} · on {{ a.endpoint }}{% endif %}</p>
+    {% if a.ok %}<div class="prose">{{ a.content }}</div>{% else %}<p class="notice bad">{{ a.error }}</p>{% endif %}
+  </article>
+  {% else %}<p class="empty">No answers yet.</p>{% endfor %}
+</div>
+
+{% if r.plan %}
+<h2>How it was run</h2>
+<p class="hint">VRAM budget {{ r.plan.vram_budget_gb }} GB.
+{% for b in r.plan.batches %}Batch {{ loop.index }} ({{ b.vram_gb }} GB, in parallel): {{ b.parallel|join(", ") }}. {% endfor %}
+{% for s in r.plan.skipped %}{{ s.model }} not run: {{ s.reason }}. {% endfor %}</p>
+{% endif %}
+{% endif %}
+{% endblock %}

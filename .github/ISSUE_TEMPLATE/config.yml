@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability (privately)
+    url: https://github.com/tectum-ai/tectum/security/advisories/new
+    about: Never open a public issue for a vulnerability. Use a private security advisory; SECURITY.md says what is in scope.
+  - name: Install and usage docs
+    url: https://github.com/tectum-ai/tectum/blob/main/docs/INSTALL.md
+    about: From a fresh host to one answered question. Most setup questions are answered there.

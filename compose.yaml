@@ -1,0 +1,387 @@
+name: tectum
+
+# Rules for every service (docs/MODULE_CONTRACT.md section 7):
+#  - no env_file: a service gets only the variables it needs, listed by name;
+#  - a required secret is written ${VAR:?...} so compose refuses to start and names it;
+#  - depends_on is start order only, never condition: service_healthy;
+#  - a healthcheck reports, it never restarts anything.
+# Secrets come from .env, written by ./tectum init.
+#
+# Listeners (docs/LAN.md). Every module publishes its port on TECTUM_BIND (default
+# 127.0.0.1). With TECTUM_LAN=open and TECTUM_BIND set to the host's LAN address
+# (./tectum lan open), anything on the LAN uses any module by port, with no key.
+# The gateway's edge listener (4711, on TECTUM_EDGE_BIND, default 127.0.0.1) is the
+# only port a Cloudflare tunnel may point at: it requires Cloudflare Access always.
+# Every other port refuses a request carrying Cloudflare's headers.
+# Host ports: TECTUM_<PART>_PORT in .env (CORE, GATEWAY, GATEWAY_EDGE, REASON, FETCH,
+# MEMORY, SENSE, PULSE, ARBITER) move a published port when the default is taken; the
+# containers keep theirs. core's /registry still advertises the default ports to LAN
+# callers, so keep the defaults with TECTUM_LAN=open.
+x-common: &common
+  restart: unless-stopped
+  networks: [tectum]
+  logging:
+    driver: json-file
+    options: {max-size: "10m", max-file: "3"}
+
+# Non-secret settings every module gets. A module service adds exactly one secret:
+#   TECTUM_MODULE_SECRET: ${TECTUM_SECRET_<MODULE>:?run ./tectum init}
+x-module-env: &module-env
+  CORE_URL: http://core:4700
+  TECTUM_LAN: ${TECTUM_LAN:-keyed}
+  DATABASE_HOST: db
+  DATABASE_PORT: "5432"
+  DATABASE_NAME: tectum
+
+services:
+  db:
+    <<: *common
+    build: ./core/db
+    environment:
+      POSTGRES_USER: tectum
+      POSTGRES_DB: tectum
+      POSTGRES_PASSWORD: ${TECTUM_DB_PASSWORD:?run ./tectum init}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tectum -d tectum"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  core:
+    <<: *common
+    build:
+      context: .
+      dockerfile: core/Dockerfile
+    profiles: [core, gateway]
+    environment:
+      <<: *module-env
+      # Only core holds the root key and the database superuser password.
+      TECTUM_ROOT_KEY: ${TECTUM_ROOT_KEY:?run ./tectum init}
+      TECTUM_DB_PASSWORD: ${TECTUM_DB_PASSWORD:?run ./tectum init}
+      # Set only during ./tectum secrets rotate db, removed by ./tectum secrets finish-db.
+      TECTUM_DB_PASSWORD_PREVIOUS: ${TECTUM_DB_PASSWORD_PREVIOUS:-}
+      # Core needs every module's secret to issue tokens and create database roles.
+      # A module is enabled when its secret is set; an empty one is skipped.
+      TECTUM_SECRET_GATEWAY: ${TECTUM_SECRET_GATEWAY:-}
+      TECTUM_SECRET_REASON: ${TECTUM_SECRET_REASON:-}
+      TECTUM_SECRET_FETCH: ${TECTUM_SECRET_FETCH:-}
+      TECTUM_SECRET_MEMORY: ${TECTUM_SECRET_MEMORY:-}
+      TECTUM_SECRET_SENSE: ${TECTUM_SECRET_SENSE:-}
+      TECTUM_SECRET_ARBITER: ${TECTUM_SECRET_ARBITER:-}
+      TECTUM_SECRET_PULSE: ${TECTUM_SECRET_PULSE:-}
+      # The name LAN callers use for this host; core's /registry gives each module's URL on it.
+      TECTUM_LAN_HOST: ${TECTUM_LAN_HOST:-}
+    volumes:
+      # The directory, not the file: vim and `sed -i` replace tectum.yaml with a new
+      # file, and a single-file bind mount would go on showing core the old one.
+      # A missing directory is an error rather than something docker creates as root.
+      - type: bind
+        source: ${TECTUM_CONFIG_DIR:-./config}
+        target: /etc/tectum
+        read_only: true
+        bind: {create_host_path: false}
+    ports:
+      - "${TECTUM_BIND:-127.0.0.1}:${TECTUM_CORE_PORT:-4700}:4700"
+    # Start order only. core must come up and stay up while db is down, so it
+    # does not wait on db being healthy; it reports "db" in /health until it is.
+    depends_on: [db]
+    stop_grace_period: 10s
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:4700/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      start_period: 15s
+      retries: 3
+
+  # The one MCP endpoint clients use. 4710 is the LAN listener, on TECTUM_BIND. 4711 is
+  # the edge listener, on TECTUM_EDGE_BIND (loopback by default, where cloudflared on
+  # this host reaches it): point a tunnel at 4711 only, never at 4710.
+  gateway:
+    <<: *common
+    build:
+      context: .
+      dockerfile: modules/gateway/Dockerfile
+    profiles: [gateway]
+    # The owner of the checkout (./tectum init and /setup record it in .env), so that
+    # /settings writes tectum.yaml and .env as that user. Without it the gateway runs as
+    # its image's user and /settings says it cannot save.
+    user: "${TECTUM_UID:-10001}:${TECTUM_GID:-10001}"
+    environment:
+      CORE_URL: http://core:4700
+      TECTUM_MODULE_SECRET: ${TECTUM_SECRET_GATEWAY:?run ./tectum init}
+      TECTUM_GATEWAY_KEY: ${TECTUM_GATEWAY_KEY:?run ./tectum init}
+      TECTUM_LAN: ${TECTUM_LAN:-keyed}
+      TECTUM_SITE_DIR: /site
+    # For /settings (LAN listener, master key only), and /setup: exactly what they write,
+    # read-write, and nothing else of the checkout. config/ (tectum.yaml) and secrets/
+    # (.env, .env.gateway; the checkout's .env is a link into it) are directories, so
+    # tectum.yaml and .env can still be replaced atomically by rename. The two example
+    # files are read-only. No code, no compose file, nothing else is mounted, so a
+    # compromised gateway cannot change what runs. tests/test_compose_mounts.py checks it.
+    volumes:
+      - type: bind
+        source: ${TECTUM_CONFIG_DIR:-./config}
+        target: /site/config
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./secrets
+        target: /site/secrets
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./tectum.example.yaml
+        target: /site/tectum.example.yaml
+        read_only: true
+      - type: bind
+        source: ./.env.example
+        target: /site/.env.example
+        read_only: true
+    ports:
+      - "${TECTUM_BIND:-127.0.0.1}:${TECTUM_GATEWAY_PORT:-4710}:4710"
+      - "${TECTUM_EDGE_BIND:-127.0.0.1}:${TECTUM_GATEWAY_EDGE_PORT:-4711}:4711"
+    depends_on: [core]
+    stop_grace_period: 10s
+    healthcheck:
+      test: ["CMD", "python", "-m", "tectum_common.healthcheck", "--url", "http://127.0.0.1:4710/health"]
+      interval: 10s
+      timeout: 3s
+      start_period: 15s
+      retries: 3
+
+  # fetch. The API takes requests and puts them on core.jobs; the workers do the
+  # fetching. Scale them with:
+  #   docker compose --profile core --profile fetch up -d --scale fetch-worker=6
+  # The API publishes 4730 on TECTUM_BIND; the workers publish nothing.
+  # Both start and stay up while db or core are down and say so in /health.
+  fetch:
+    <<: *common
+    build: &fetch-build
+      context: .
+      dockerfile: modules/fetch/Dockerfile
+    profiles: [fetch]
+    command: ["api"]
+    environment: &fetch-env
+      <<: *module-env
+      TECTUM_MODULE_SECRET: ${TECTUM_SECRET_FETCH:?run ./tectum init}
+    # The config directory, read-only, so fetch.bias_labels can name a local label file.
+    volumes: &fetch-volumes
+      - type: bind
+        source: ${TECTUM_CONFIG_DIR:-./config}
+        target: /etc/tectum
+        read_only: true
+        bind: {create_host_path: false}
+    ports:
+      - "${TECTUM_BIND:-127.0.0.1}:${TECTUM_FETCH_PORT:-4730}:4730"
+    stop_grace_period: 10s
+    healthcheck:
+      test: ["CMD", "python", "-m", "tectum_fetch", "healthcheck", "api"]
+      interval: 15s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+
+  fetch-worker:
+    <<: *common
+    build: *fetch-build
+    profiles: [fetch]
+    command: ["worker"]
+    environment: *fetch-env
+    volumes: *fetch-volumes
+    stop_grace_period: 10s
+    healthcheck:
+      test: ["CMD", "python", "-m", "tectum_fetch", "healthcheck", "worker"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+
+  # memory. Semantic store and recall over pgvector, published on TECTUM_BIND:4740.
+  # Starts and stays up while db, core or
+  # the embedding model are down and says so in /health.
+  memory:
+    <<: *common
+    build:
+      context: .
+      dockerfile: modules/memory/Dockerfile
+    profiles: [memory]
+    environment:
+      <<: *module-env
+      TECTUM_MODULE_SECRET: ${TECTUM_SECRET_MEMORY:?run ./tectum init}
+    # Lets http://host.docker.internal (a model server on the docker host) resolve on Linux.
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    ports:
+      - "${TECTUM_BIND:-127.0.0.1}:${TECTUM_MEMORY_PORT:-4740}:4740"
+    stop_grace_period: 10s
+    healthcheck:
+      test: ["CMD", "python", "-m", "tectum_memory", "healthcheck"]
+      interval: 15s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+
+  # reason. The API takes questions and returns a run id; it never calls a model.
+  # reason-worker runs the models: it claims runs (capability gpu) only while it can
+  # reach a model endpoint, so questions asked while the model host is off wait on
+  # the queue and are answered when it returns. Scale workers like fetch-worker.
+  reason:
+    <<: *common
+    build: &reason-build
+      context: .
+      dockerfile: modules/reason/Dockerfile
+    profiles: [reason]
+    command: ["api"]
+    environment: &reason-env
+      <<: *module-env
+      TECTUM_MODULE_SECRET: ${TECTUM_SECRET_REASON:?run ./tectum init}
+    # Optional, reason only: API keys that models.endpoints entries name with
+    # api_key_env. The file need not exist. Nothing else reads it.
+    env_file: &models-env
+      - path: .env.models
+        required: false
+    # Lets http://host.docker.internal (a model server on the docker host) resolve on Linux.
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    ports:
+      - "${TECTUM_BIND:-127.0.0.1}:${TECTUM_REASON_PORT:-4720}:4720"
+    stop_grace_period: 10s
+    healthcheck:
+      test: ["CMD", "python", "-m", "tectum_reason", "healthcheck", "api"]
+      interval: 15s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+
+  reason-worker:
+    <<: *common
+    build: *reason-build
+    profiles: [reason]
+    command: ["worker"]
+    environment: *reason-env
+    env_file: *models-env
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    stop_grace_period: 10s
+    healthcheck:
+      test: ["CMD", "python", "-m", "tectum_reason", "healthcheck", "worker"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+
+  # sense. Syslog over UDP and structured events over HTTP, stored and queryable.
+  # Point devices at <TECTUM_BIND>:<TECTUM_SENSE_SYSLOG_PORT>/udp (default
+  # 127.0.0.1:5140; set TECTUM_BIND to the LAN address to receive from other hosts).
+  # The HTTP API is published on TECTUM_BIND:4750.
+  sense:
+    <<: *common
+    build:
+      context: .
+      dockerfile: modules/sense/Dockerfile
+    profiles: [sense]
+    environment:
+      <<: *module-env
+      TECTUM_MODULE_SECRET: ${TECTUM_SECRET_SENSE:?run ./tectum init}
+      # Only so the manifest can say which port senders use; the listener stays on 5140.
+      TECTUM_SENSE_SYSLOG_PUBLISHED_PORT: ${TECTUM_SENSE_SYSLOG_PORT:-5140}
+      # Process settings, fixed at start. Set them in .env to change the defaults.
+      TECTUM_SENSE_QUEUE_MAX: ${TECTUM_SENSE_QUEUE_MAX:-50000}
+      TECTUM_SENSE_WORKERS: ${TECTUM_SENSE_WORKERS:-4}
+    ports:
+      - "${TECTUM_BIND:-127.0.0.1}:${TECTUM_SENSE_SYSLOG_PORT:-5140}:5140/udp"
+      - "${TECTUM_BIND:-127.0.0.1}:${TECTUM_SENSE_PORT:-4750}:4750"
+    stop_grace_period: 10s
+    healthcheck:
+      test: ["CMD", "python", "-m", "tectum_sense", "healthcheck"]
+      interval: 15s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+
+  # arbiter. Meant to run ON the model host: it reads the cards (nvidia-smi), the model
+  # server's resident models and, if configured, an image-generation queue, and grants
+  # leases so that Tectum waits its turn and can say why. No database; published on
+  # TECTUM_BIND:4770.
+  #
+  # Reading the cards from a container needs the host's GPU runtime; add it with the
+  # override file:  docker compose -f compose.yaml -f compose.gpu.yaml --profile arbiter up -d
+  # Without it the arbiter still works from the model server's own numbers and says
+  # `nvidia_smi` under degraded. On a model host that is not the machine core runs on,
+  # set CORE_URL to core's address and TECTUM_ADVERTISE_URL to where modules reach this
+  # arbiter. Stopping and starting an image service from this container goes through the
+  # host control socket (deploy/host/model-host, then add compose.hostctl.yaml); or run the
+  # arbiter as a host service with stop/start commands (modules/arbiter/README.md).
+  arbiter:
+    <<: *common
+    build:
+      context: .
+      dockerfile: modules/arbiter/Dockerfile
+    profiles: [arbiter]
+    environment:
+      CORE_URL: ${TECTUM_ARBITER_CORE_URL:-http://core:4700}
+      TECTUM_MODULE_SECRET: ${TECTUM_SECRET_ARBITER:?run ./tectum init}
+      TECTUM_ADVERTISE_URL: ${TECTUM_ARBITER_ADVERTISE_URL:-http://arbiter:4770}
+      TECTUM_LAN: ${TECTUM_LAN:-keyed}
+    # Lets http://host.docker.internal (a model server on the docker host) resolve on Linux.
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    volumes:
+      - arbiter-state:/state
+    ports:
+      - "${TECTUM_BIND:-127.0.0.1}:${TECTUM_ARBITER_PORT:-4770}:4770"
+    stop_grace_period: 10s
+    healthcheck:
+      test: ["CMD", "python", "-m", "tectum_arbiter", "healthcheck"]
+      interval: 15s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+
+  # Optional bundled search (SearXNG, JSON API on). Not a Tectum module. Internal to
+  # the compose network; fetch finds it by name and uses it to seed web crawls:
+  #   docker compose --profile fetch --profile search up -d
+  # It gets no secrets.
+  searxng:
+    <<: *common
+    build: ./external/searxng
+    profiles: [search]
+    expose: ["8080"]
+    stop_grace_period: 10s
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+
+  # pulse. The web UI: status, calls, reason, memory, queue, GPU, config. Published on
+  # TECTUM_BIND (default 127.0.0.1:4760). With TECTUM_LAN=keyed, log in with the gateway
+  # master key, or a scoped key for read-only access; with TECTUM_LAN=open, no login.
+  # It talks only to core and the modules' HTTP APIs; it has no database access and
+  # holds no key but its own module secret.
+  pulse:
+    <<: *common
+    build:
+      context: .
+      dockerfile: modules/pulse/Dockerfile
+    profiles: [pulse]
+    environment:
+      CORE_URL: http://core:4700
+      TECTUM_MODULE_SECRET: ${TECTUM_SECRET_PULSE:?run ./tectum init}
+      TECTUM_LAN: ${TECTUM_LAN:-keyed}
+    # The Hosts page reads host agents (deploy/host/); one on the docker host itself is
+    # http://host.docker.internal:4780.
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    ports:
+      - "${TECTUM_BIND:-127.0.0.1}:${TECTUM_PULSE_PORT:-4760}:4760"
+    stop_grace_period: 10s
+    healthcheck:
+      test: ["CMD", "python", "-m", "tectum_pulse", "healthcheck"]
+      interval: 15s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+
+networks:
+  tectum:
+
+volumes:
+  db-data:
+  arbiter-state:

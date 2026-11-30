@@ -1,0 +1,24 @@
+# Thin wrapper: everything CI checks is in scripts/ci.sh, which runs the same locally.
+# The same file is used as .forgejo/workflows/ci.yml and .github/workflows/ci.yml;
+# Forgejo reads only .forgejo/ when it exists, GitHub only .github/, so each runs once.
+name: ci
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  ci:
+    # GitHub: a hosted Ubuntu runner. Forgejo: register the runner with this label.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0          # gitleaks scans the whole history
+      - name: scripts/ci.sh
+        env:
+          # Empty on forks and pull requests from them: the export's site-term check then
+          # has nothing to look for, and says so. Set the secret on both forges.
+          TECTUM_SITE_TERMS: ${{ secrets.TECTUM_SITE_TERMS }}
+        run: scripts/ci.sh

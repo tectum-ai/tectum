@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% from "_macros.html" import unavailable %}
+{% block title %}GPU{% endblock %}
+{% block main %}
+<h1>GPU</h1>
+{% if not state.ok %}
+{{ unavailable(state, "The GPU arbiter is") }}
+<p class="hint">The arbiter decides who may use the model host and in what order. Until one is registered with core, this page has nothing to show and no busy banner appears.</p>
+{% else %}
+<p class="hint">As the arbiter reports it. This page reloads every 10 seconds.</p>
+<h2>Cards</h2>
+{% if not gpu.cards %}<p class="empty">The arbiter reports no GPU card.</p>{% else %}
+<div class="cards">
+{% for c in gpu.cards %}
+<section class="card gpu-card">
+  <h3>{{ c.name }} <span class="tag">{{ c.index }}</span></h3>
+  {% if c.share is not none %}
+  <p class="vram">{{ bar(c.used_gb, c.total_gb, "bar-fill vram-high" if c.share >= 0.9 else "bar-fill", 260) }}
+    <span>{{ c.used_gb|num(1) }} of {{ c.total_gb|num(1) }} GB VRAM in use ({{ c.share|pct }})</span></p>
+  {% else %}<p class="muted">VRAM use not reported.</p>{% endif %}
+  {% if c.models %}
+  <ul class="models">{% for m in c.models %}<li><code>{{ m.name }}</code>{% if m.vram_gb is not none %} <span class="muted">{{ m.vram_gb|num(1) }} GB</span>{% endif %}</li>{% endfor %}</ul>
+  {% else %}<p class="muted">No model resident.</p>{% endif %}
+</section>
+{% endfor %}
+</div>
+{% endif %}
+{% if gpu.unplaced_models %}
+<p class="hint">Resident, card not stated: {% for m in gpu.unplaced_models %}<code>{{ m.name }}</code>{% if m.vram_gb is not none %} ({{ m.vram_gb|num(1) }} GB){% endif %}{{ ", " if not loop.last }}{% endfor %}</p>
+{% endif %}
+
+<h2>Holding the model host</h2>
+{% if not gpu.holders and not gpu.external %}<p class="empty">Nothing holds the model host. It is free.</p>{% else %}
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Holder</th><th>What it is doing</th><th>Kind</th><th>Card</th><th class="n">VRAM</th><th>Run</th><th>Since</th><th>Free in</th></tr></thead>
+  <tbody>
+  {% for kind, rows in (("lease", gpu.holders), ("external", gpu.external)) %}{% for w in rows %}
+  <tr>
+    <td>{{ w.who or "-" }}</td><td>{{ w.purpose or "-" }}</td>
+    <td><span class="tag{% if kind == 'external' %} warn{% endif %}">{{ kind }}</span></td>
+    <td>{{ w.card or "-" }}</td>
+    <td class="n">{{ w.vram_gb|num(1) ~ " GB" if w.vram_gb is not none else "-" }}</td>
+    <td>{{ w.run_id or "-" }}</td>
+    <td>{{ w.since|ago if w.since else "-" }}</td>
+    <td>{{ w.eta or "-" }}</td>
+  </tr>
+  {% endfor %}{% endfor %}
+  </tbody>
+</table>
+</div>
+<p class="hint">External is work the arbiter sees on the card that did not come through Tectum.</p>
+{% endif %}
+
+<h2>Waiting</h2>
+{% if not gpu.queue %}<p class="empty">Nobody is waiting.</p>{% else %}
+<div class="table-wrap">
+<table>
+  <thead><tr><th class="n">Place</th><th>Who</th><th>What for</th><th>Run</th><th>Starts in</th></tr></thead>
+  <tbody>
+  {% for w in gpu.queue %}
+  <tr><td class="n">{{ "#" ~ w.position if w.position else "-" }}</td><td>{{ w.who or "-" }}</td><td>{{ w.purpose or "-" }}</td><td>{{ w.run_id or "-" }}</td><td>{{ w.eta or "-" }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endif %}
+{% endif %}
+{% endblock %}

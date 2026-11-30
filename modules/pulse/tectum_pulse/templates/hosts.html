@@ -1,0 +1,142 @@
+{% extends "base.html" %}
+{% from "_macros.html" import unavailable %}
+{% block title %}Hosts{% endblock %}
+{% block main %}
+<h1>Hosts</h1>
+<section class="pool" aria-labelledby="pool-h">
+<h2 id="pool-h">Model servers</h2>
+{% if not pool.ok %}
+{{ unavailable(pool, "The model server list is") }}
+{% elif not endpoints %}
+<p class="empty">No model server is configured (<code>models.endpoints</code>).</p>
+{% else %}
+<p class="hint">Each model goes to the first server in this list that answers and has it (highest priority first; equal priorities keep the order of <code>models.endpoints</code>). The arbiter grants leases on the server marked as its own only.</p>
+<div class="table-wrap"><table>
+  <thead><tr><th>Server</th><th>State</th><th class="n">Priority</th><th class="n">Models</th><th class="n">Card</th><th>Version</th><th>Address</th></tr></thead>
+  <tbody>{% for e in endpoints %}
+  <tr><td><code>{{ e.name }}</code>{% if e.arbiter %} <span class="tag">arbiter</span>{% endif %}{% if e.kind and e.kind != "ollama" %} <span class="tag">{{ e.kind }}</span>{% endif %}</td>
+    <td><span class="badge {{ {'up': 'up', 'down': 'down'}.get(e.state, 'degraded') }}">{{ "answering" if e.state == "up" else ("not answering" if e.state == "down" else "not asked yet") }}</span>{% if e.error %} <span class="muted">{{ e.error }}</span>{% endif %}</td>
+    <td class="n">{{ e.priority }}</td>
+    <td class="n">{{ e.models if e.models is not none else "-" }}</td>
+    <td class="n">{{ e.card_gb|num(0) ~ " GB" if e.card_gb else "-" }}</td>
+    <td>{{ e.version or "-" }}</td>
+    <td><code>{{ e.url }}</code></td></tr>
+  {% endfor %}</tbody>
+</table></div>
+{% endif %}
+</section>
+{% if not hosts %}
+<p class="empty">No host agent is configured.</p>
+<p class="hint">Install the host agent on a machine (<code>deploy/host/</code>) and list it under <code>pulse.hosts</code> in <code>tectum.yaml</code>, for example <code>{name: model-host, url: &lt;the agent's address, port 4780&gt;, arbiter: true}</code>. From pulse's container, the docker host itself is <code>host.docker.internal</code>.</p>
+{% else %}
+<p class="hint">As each host's agent reports it. This page reloads every 15 seconds. A red card is something that needs a person; click it for the unit's journal, its last error and its last restart.</p>
+{% for h in hosts %}
+<section class="host" aria-labelledby="host-{{ loop.index }}">
+<h2 id="host-{{ loop.index }}">{{ h.name }}{% if h.view and h.view.host and h.view.host != h.name %} <span class="muted">({{ h.view.host }})</span>{% endif %}</h2>
+{% if not h.result.ok %}
+{{ unavailable(h.result, "The host agent is") }}
+{% else %}{% set v = h.view %}
+
+{% if v.problems %}
+<div class="problems">
+{% for p in v.problems %}
+{% if p.link %}<a class="problem {{ p.severity }}" href="{{ p.link }}">{% else %}<div class="problem {{ p.severity }}">{% endif %}
+  <strong>{{ p.title }}</strong>
+  {% if p.detail %}<span>{{ p.detail }}</span>{% endif %}
+  {% if p.link %}<span class="more">Diagnostics: {{ p.unit }} &rarr;</span>{% endif %}
+{% if p.link %}</a>{% else %}</div>{% endif %}
+{% endfor %}
+</div>
+{% else %}
+<p class="notice ok" role="status">Nothing needs attention.</p>
+{% endif %}
+
+<ul class="tiles">
+  <li><b>{{ v.memory.used|num(1) if v.memory.used is not none else "-" }}</b> of {{ v.memory.total|num(1) if v.memory.total is not none else "-" }} GB RAM used{% if v.memory.available is not none %} ({{ v.memory.available|num(1) }} available){% endif %}</li>
+  <li><b>{{ v.memory.swap_used|num(1) if v.memory.swap_used is not none else "-" }}</b> of {{ v.memory.swap_total|num(1) if v.memory.swap_total is not none else "-" }} GB swap</li>
+  <li><b>{{ v.load["1m"]|num(2) if v.load["1m"] is not none else "-" }}</b> load ({{ v.load["5m"]|num(2) if v.load["5m"] is not none else "-" }}, {{ v.load["15m"]|num(2) if v.load["15m"] is not none else "-" }}{% if v.load.cpus %}; {{ v.load.cpus }} CPUs{% endif %})</li>
+  <li><b>{{ (v.uptime_s / 3600)|num(1) if v.uptime_s is not none else "-" }}</b> h up</li>
+</ul>
+
+<h3>GPUs</h3>
+{% if not v.cards %}<p class="empty">{{ v.gpus_error or "No GPU reported." }}</p>{% else %}
+<div class="cards">
+{% for c in v.cards %}
+<section class="card gpu-card">
+  <h4>{{ c.name }}{% if c.index is not none %} <span class="tag">{{ c.index }}</span>{% endif %}</h4>
+  {% if c.share is not none %}
+  <p class="vram">{{ bar(c.used_gb, c.total_gb, "bar-fill vram-high" if c.share >= 0.9 else "bar-fill", 260) }}
+    <span>{{ c.used_gb|num(1) }} of {{ c.total_gb|num(1) }} GB VRAM in use ({{ c.share|pct }})</span></p>
+  {% endif %}
+  {% if c.processes %}
+  <table class="compact">
+    <thead><tr><th>Process</th><th class="n">PID</th><th>Unit</th><th class="n">VRAM</th></tr></thead>
+    <tbody>{% for p in c.processes %}
+    <tr><td title="{{ p.path }}"><code>{{ p.name }}</code></td><td class="n">{{ p.pid or "-" }}</td>
+        <td>{% if p.link %}<a href="{{ p.link }}">{{ p.unit }}</a>{% else %}{{ p.unit or "-" }}{% endif %}</td>
+        <td class="n">{{ p.used_gb|num(1) ~ " GB" if p.used_gb is not none else "-" }}</td></tr>
+    {% endfor %}</tbody>
+  </table>
+  {% else %}<p class="muted">No process on this card.</p>{% endif %}
+</section>
+{% endfor %}
+</div>
+{% endif %}
+
+<h3>Loaded models</h3>
+{% if not v.models %}<p class="empty">No model loaded.</p>{% else %}
+<div class="table-wrap"><table>
+  <thead><tr><th>Model</th><th class="n">Size</th><th class="n">On GPU</th><th class="n">In RAM</th><th>Where</th></tr></thead>
+  <tbody>{% for m in v.models %}
+  <tr{% if m.split %} class="split"{% endif %}><td><code>{{ m.name }}</code></td>
+    <td class="n">{{ m.size_gb|num(1) ~ " GB" if m.size_gb is not none else "-" }}</td>
+    <td class="n">{{ m.vram_gb|num(1) ~ " GB" if m.vram_gb is not none else "-" }}</td>
+    <td class="n">{{ m.cpu_gb|num(1) ~ " GB" if m.cpu_gb is not none else "-" }}</td>
+    <td>{% if m.split %}<span class="badge failed">split: partly on the CPU</span>{% else %}<span class="badge up">GPU</span>{% endif %}</td></tr>
+  {% endfor %}</tbody>
+</table></div>
+{% endif %}
+
+<h3>Image service</h3>
+<p>{% if v.comfy.link %}<a href="{{ v.comfy.link }}">{{ v.comfy.unit }}</a>{% else %}{{ v.comfy.unit }}{% endif %}:
+  <span class="badge {{ 'up' if v.comfy.healthy else ('failed' if v.comfy.active == 'failed' else 'degraded') }}">{{ v.comfy.active or "unknown" }}{% if v.comfy.active == "active" %}{{ ", answering" if v.comfy.healthy else ", not answering" }}{% endif %}</span>
+  {% if v.comfy.running is not none %}<span class="muted">{{ v.comfy.running }} running, {{ v.comfy.pending }} waiting</span>{% endif %}
+  {% if v.comfy.arbiter_state %}<span class="muted">· arbiter: {{ v.comfy.arbiter_state }}</span>{% endif %}</p>
+
+<h3>Network</h3>
+<div class="table-wrap"><table>
+  <thead><tr><th>Interface</th><th>Link</th><th>Addresses</th><th>Routes</th><th class="n">Speed</th></tr></thead>
+  <tbody>{% for n in v.nics %}
+  <tr><td><code>{{ n.name }}</code>{% if n.wireless %} <span class="tag">wireless</span>{% endif %}{% if n.watched %} <span class="tag">watched</span>{% endif %}</td>
+    <td><span class="badge {{ 'up' if n.carrier else 'down' }}">{{ "up" if n.carrier else "down" }}</span></td>
+    <td>{{ n.addresses|join(", ") or "-" }}</td>
+    <td>{{ "default" if n.default_route else "" }}{{ ", " if n.default_route and n.subnet_route else "" }}{{ "subnet" if n.subnet_route else "" }}{{ "none" if not n.default_route and not n.subnet_route else "" }}</td>
+    <td class="n">{{ (n.speed|string ~ " Mb/s") if n.speed else "-" }}</td></tr>
+  {% endfor %}</tbody>
+</table></div>
+{% if v.watchdog %}
+<p>Network watchdog on <code>{{ v.watchdog.iface or "?" }}</code>: <span class="badge {{ {'ok': 'up', 'degraded': 'degraded', 'failing': 'failed'}.get(v.watchdog.state, 'degraded') }}">{{ v.watchdog.state }}</span>
+  {% if v.watchdog.failures %}{{ v.watchdog.failures }} failed checks{% if v.watchdog.steps %}; steps: {{ v.watchdog.steps|join(", ") }}{% endif %}.{% endif %}
+  <span class="muted">Repairs: {{ v.watchdog.actions or "?" }}, reboot: {{ v.watchdog.reboot or "?" }}{% if v.watchdog.age_s is not none %}; reported {{ v.watchdog.age_s|int }} s ago{% endif %}.</span></p>
+{% else %}<p class="muted">No network watchdog reports on this host.</p>{% endif %}
+
+<h3>Units</h3>
+<div class="table-wrap"><table>
+  <thead><tr><th>Unit</th><th>State</th><th class="n">Restarts</th><th>Started</th><th class="n">Memory</th></tr></thead>
+  <tbody>{% for u in v.units %}
+  <tr><td>{% if u.link %}<a href="{{ u.link }}">{{ u.unit }}</a>{% else %}{{ u.unit }}{% endif %}</td>
+    <td><span class="badge {{ 'up' if u.active == 'active' else ('failed' if u.active == 'failed' else 'degraded') }}">{{ u.active }}{% if u.sub %} ({{ u.sub }}){% endif %}</span></td>
+    <td class="n">{{ u.restarts if u.restarts is not none else "-" }}</td><td>{{ u.started or "-" }}</td>
+    <td class="n">{% if u.memory_gb is not none %}{{ u.memory_gb|num(1) }}{% if u.memory_max_gb %} / {{ u.memory_max_gb|num(0) }}{% endif %} GB{% else %}-{% endif %}</td></tr>
+  {% endfor %}</tbody>
+</table></div>
+
+{% if v.actions %}
+<h3>What the arbiter did</h3>
+<ul class="actions">{% for a in v.actions %}<li><code>{{ a.action }}</code> <span class="muted">{{ a.at|ago if a.at else "" }}</span> {{ a.text }}</li>{% endfor %}</ul>
+{% endif %}
+{% endif %}
+</section>
+{% endfor %}
+{% endif %}
+{% endblock %}

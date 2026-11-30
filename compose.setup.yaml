@@ -1,0 +1,62 @@
+# The first-run wizard: the gateway image in setup mode, alone. Started by ./tectum setup,
+# which then starts the stack:
+#
+#   ./tectum setup                 # or, by hand:
+#   docker compose -f compose.setup.yaml up --build --abort-on-container-exit
+#
+# It needs no secret (there is none yet), so compose can run it before ./tectum init or
+# /setup has written .env. Open http://127.0.0.1:4710/setup on this host; from another
+# machine, publish it on the LAN (TECTUM_SETUP_BIND=0.0.0.0) and enter the one-time setup
+# code from this container's log. Once the form is saved the container exits; if Tectum
+# is already configured it exits at once, and /setup is 404 from then on.
+#
+# One service, one shot: it stops by itself when it is done, so it does not restart.
+name: tectum-setup
+
+services:
+  gateway:
+    build:
+      context: .
+      dockerfile: modules/gateway/Dockerfile
+    command: ["python", "-m", "tectum_gateway", "setup"]
+    # ./tectum setup passes the checkout's owner. Without it the wizard runs as root and
+    # gives the files it writes to whoever owns config/.
+    user: "${TECTUM_UID:-0}:${TECTUM_GID:-0}"
+    environment:
+      TECTUM_SITE_DIR: /site
+      TECTUM_SETUP_BIND: ${TECTUM_SETUP_BIND:-127.0.0.1}
+      TECTUM_HOST_TZ: ${TECTUM_HOST_TZ:-}
+      TECTUM_HOST_GPU: ${TECTUM_HOST_GPU:-}
+      TECTUM_SETUP_STAY: ${TECTUM_SETUP_STAY:-}
+    # What setup writes, read-write (config/, secrets/: ./tectum setup creates them),
+    # and the two example files it starts from, read-only. Not the rest of the checkout.
+    volumes:
+      - type: bind
+        source: ./config
+        target: /site/config
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./secrets
+        target: /site/secrets
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./tectum.example.yaml
+        target: /site/tectum.example.yaml
+        read_only: true
+      - type: bind
+        source: ./.env.example
+        target: /site/.env.example
+        read_only: true
+    ports:
+      - "${TECTUM_SETUP_BIND:-127.0.0.1}:4710:4710"
+    restart: "no"
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+    stop_grace_period: 10s
+    healthcheck:
+      test: ["CMD", "python", "-m", "tectum_common.healthcheck", "--url", "http://127.0.0.1:4710/health"]
+      interval: 10s
+      timeout: 3s
+      start_period: 10s
+      retries: 3

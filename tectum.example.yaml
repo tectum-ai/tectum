@@ -1,0 +1,301 @@
+# Tectum configuration. No secrets in this file.
+site:
+  name: my-tectum
+  timezone: UTC
+
+core:
+  heartbeat_interval_s: 30      # modules heartbeat this often
+  down_after_missed: 3          # missed heartbeats before a module shows as down
+  forget_after_s: 86400         # drop a silent instance from the registry
+  forget_replaced_after_s: 86400 # drop a replaced instance (restarted under a new name) sooner; live ones are never dropped
+  token_ttl_s: 300              # default lifetime of a module token
+  token_max_ttl_s: 3600         # longest lifetime a caller may request
+  jobs_retention_days: 14       # delete finished jobs after this long; 0 = keep forever
+  call_log_retention_days: 0    # delete call-log rows after this long; 0 = keep forever
+
+models:
+  # The model host is assumed to be shared with other work. A model is never used just
+  # because the host has it, never one above max_model_gb, and never one that would not
+  # fit beside what the host already has in memory.
+  gpu_total_gb: 24              # what the model host has for its model server, in all
+  gpu_card_gb: 24               # its largest single GPU card; default contributors must fit
+                                # on one card (default: gpu_total_gb)
+  vram_budget_gb: 24            # Tectum's share: the most one batch of models may need
+  max_model_gb: 16              # a named model larger than this is refused, unless its
+                                # entry says allow_large: true. This is the cap for every
+                                # client that has no profile under `clients` below.
+                                # reason's synthesis model is the exception: it may be
+                                # larger, as long as it fits on one card (gpu_card_gb)
+  max_contributors: 5           # one run of reason uses at most this many models
+  keep_alive: 2m                # sent with every Ollama request: Tectum's models leave
+                                # the host's memory this long after their last use
+  think: false                  # Ollama's think, on every chat call of reason (answers,
+                                # claims, synthesis). false: a small reasoning model does
+                                # not spend its budget thinking and return no text. A model
+                                # entry overrides it: {model: qwen3.5:9b, think: true}.
+                                # true | false | low | medium | high
+  endpoints:
+    - name: local
+      kind: ollama              # ollama | openai (any OpenAI-compatible API)
+      url: http://host.docker.internal:11434
+    # More than one model server: each model goes to the highest-priority healthy endpoint
+    # that has it (and fits its card); equal priorities keep this order. A second host:
+    # - name: gpu2
+    #   kind: ollama
+    #   url: http://gpu2.example:11434
+    #   priority: 10            # tried first; default 0
+    #   gpu_total_gb: 8         # that host's VRAM and largest card, when they differ
+    #   gpu_card_gb: 8          # from the figures above (docs/MODEL_POOL.md)
+    # Anything that speaks the OpenAI API can be a second endpoint: an agent gateway,
+    # another model server, a hosted API. Its models are then named under contributors
+    # like any other. If it wants a key, name the variable that holds it; the key itself
+    # goes in .env.models (scripts/set-secret --file .env.models AGENT_API_KEY).
+    # - name: agent
+    #   kind: openai
+    #   url: http://agent.example:8000/v1
+    #   api_key_env: AGENT_API_KEY
+  embed:
+    endpoint: local             # reason embeds on this endpoint; a second server that has
+                                # the model takes it off the main host: endpoint: gpu2
+    model: nomic-embed-text
+    # Task prefixes by model: `document` goes before what is stored, `query` before what
+    # is looked up. A model not listed gets none. This is the default; to switch it off,
+    # set both to "" (config layers merge, so leaving the entry out keeps the default):
+    prefixes:
+      nomic-embed-text: {query: "search_query: ", document: "search_document: "}
+  # Models that each answer the question (the default selection in pulse's chooser; a
+  # request may pick others), and the one that writes the synthesis. Names the host does
+  # not have are shown as missing, never an error. Empty contributors: the
+  # reason.contributor_count smallest models that fit on one GPU card, different model
+  # families first; the choice is logged. Empty synthesis: the largest of those.
+  # GET /models/picker and /models/suggest on reason show what is installed, e.g.
+  #   contributors: [qwen3.5:9b, gemma4:12b, some-other:8b]
+  #   contributors: [qwen3.5:9b, {model: some-large:70b, allow_large: true}]
+  #   contributors: [llama3.1:8b, {model: qwen3.5:9b, think: true}]   # this one may think
+  #   synthesis: gemma4:12b
+  contributors: []
+  synthesis: ""
+  # Per-client rules, keyed by who asks (a module name, or the name another program was
+  # given with ./tectum init <name>). A client listed here is held to its own cap.
+  # `priority` is the highest it may ask for (interactive | normal | background).
+  # `exclusive_allowed`: may it take the whole host for a large model. `schedule` tells
+  # the arbiter when the client expects the host (cron fields: minute hour day month
+  # weekday); it is shown on /state and reserves nothing.
+  clients: {}
+  # clients:
+  #   research:
+  #     max_model_gb: 36
+  #     priority: normal
+  #     exclusive_allowed: true
+  #     schedule:
+  #       - {cron: "35 9 * * 1-5", tz: "America/New_York", label: "Morning research"}
+
+reason:
+  contributor_count: 3          # default contributors per run: 1, 3 or 5 (odd, so a vote
+                                # can break a tie); at most models.max_contributors
+  contributors_one_at_a_time: true   # each contributor loaded alone, then the next, so the
+                                # arbiter only ever loads one model at a time
+  busy_retry_s: 60              # model host busy with other work: try the run again after this
+  busy_max_wait_h: 24           # ... for at most this long, then the run fails saying so; 0 = for ever
+  grounding: auto               # fetch sources first: auto (every question except "direct",
+                                # "logs" and "network" ones) | always | never
+  fetch_mode: quick
+  use_memory: true              # answer from memory when a fresh entry matches
+  store_to_memory: true         # keep a synthesis in memory, but only when it was grounded
+                                # by fetch, or enough models agreed (next two lines); never
+                                # a template fallback or a non-answer
+  store_min_contributors: 3
+  store_min_agreement: 0.8
+  runs_retention_days: 90       # finished runs with answers and claims; 0 = keep forever.
+  model_drift_retention_days: 730   # the per-model drift history outlives its runs; 0 = keep forever
+  model_timeout_s: 240          # hard cap per model call
+  claim_match_threshold: 0.80   # similarity at which two claims count as the same claim
+  # claims_model: ""            # model that extracts and compares claims; empty = synthesis model
+
+fetch:
+  workers: 2                    # suggested replicas: docker compose up -d --scale fetch-worker=2
+  per_host_rps: 1               # shared by all workers
+  crawl_delay_max_s: 10         # honour a site's robots.txt Crawl-delay up to this; 0 = ignore
+  sources: {rss: true, web: true, wiki: true}
+  retention_days: 30            # requests, documents and contexts older than this are deleted; 0 = keep
+  user_agent: TectumFetch/0.2   # base User-Agent; carries no contact unless one is set below
+
+  # Optional contact added to the User-Agent: "TectumFetch/0.2 (Name; email; url)".
+  # Empty by default: no contact is sent. When set it needs a name and an email or url.
+  # contact_overrides replaces it per source: key = a source type (rss, web, wiki) or a
+  # domain (subdomains match; a domain beats a source type). {} sends no contact there.
+  #
+  # SEC EDGAR (sec.gov) requires a declared name and email in the User-Agent of every
+  # automated request and throttles or blocks requests without one. Give the EDGAR
+  # source a dedicated alias address (one you can filter or retire), not a personal one.
+  # Put real values only in config/tectum.yaml (untracked), never in this file.
+  contact: {name: "", email: "", url: ""}
+  contact_overrides: {}
+  # contact_overrides:
+  #   sec.gov: {name: Your Name or Org, email: edgar-alias@your-domain.example}
+  #   wiki: {name: Your Name or Org, url: https://your-domain.example/contact}
+  allow_private_hosts: false    # true lets fetch reach LAN addresses; leave off unless you need it
+  private_host_allowlist: []    # single LAN hostnames fetch may reach
+  on_injection: redact          # redact | flag  (what to do with instruction-like text in sources)
+
+  # Web search, used to find pages when a request brings no URLs.
+  # Leave search_url empty to use the bundled SearXNG (docker compose --profile search up -d).
+  # Or point it at your own: a JSON API returning {results: [{url}]} or an HTML results page.
+  search_url: ""
+
+  # News feeds for "what is happening" questions. None are enabled by default.
+  # A neutral starting set: public broadcasters and wire services from several countries
+  # (each URL answered with a valid feed on 2026-11-14). Uncomment what you want, add your
+  # own, raise rss_max_feeds (default 6) to match. Check each publisher's terms for your use.
+  rss_feeds: []
+  # rss_feeds:
+  #   - https://feeds.bbci.co.uk/news/world/rss.xml          # BBC (UK)
+  #   - https://feeds.npr.org/1001/rss.xml                   # NPR (US)
+  #   - https://www.pbs.org/newshour/feeds/rss/headlines     # PBS NewsHour (US)
+  #   - https://www.abc.net.au/news/feed/51120/rss.xml       # ABC (Australia)
+  #   - https://rss.dw.com/rdf/rss-en-all                    # Deutsche Welle (Germany)
+  #   - https://www.france24.com/en/rss                      # France 24 (France)
+  #   - https://www.rfi.fr/en/rss                            # RFI (France)
+  #   - https://www.rte.ie/feeds/rss/?index=/news/           # RTE (Ireland)
+  #   - https://en.yna.co.kr/RSS/news.xml                    # Yonhap, wire service (South Korea)
+  #   - https://www.ansa.it/english/english_rss.xml          # ANSA, wire service (Italy)
+  #   - https://www.tagesschau.de/index~rss2.xml             # tagesschau (Germany, in German)
+  #   - https://www.srf.ch/news/bnf/rss/1646                 # SRF (Switzerland, in German)
+  #   - https://www3.nhk.or.jp/rss/news/cat0.xml             # NHK (Japan, in Japanese)
+
+  # Bias labels shown next to sources, by domain. One setting, three modes:
+  #   default   the table that ships with Tectum (modules/fetch/tectum_fetch/data/
+  #             bias_labels.json). It is empty today: Tectum ships no opinion about any outlet.
+  #   none      no labels anywhere; every source is "unknown" (lean_map is ignored too).
+  #   a path    a local JSON file layered over the default table: its entries add to or
+  #             replace the default ones and null removes one, so overriding one outlet
+  #             does not mean copying the table. A relative path is read from this config
+  #             directory (mounted read-only at /etc/tectum in the fetch containers):
+  #               bias_labels: bias_labels.local.json
+  #             File format: {"labels": {"example.org": "center", "example.net": null}}
+  #             Keys are domains (subdomains match, the most specific wins); labels are
+  #             at most 40 characters. A missing or invalid file is rejected as a whole:
+  #             the default table is used, the reason is logged and /health reports
+  #             bias_labels under degraded. Edits are picked up without a restart.
+  bias_labels: default
+  # Inline labels applied over whichever table is in effect. Example: {example.org: center}
+  lean_map: {}
+  skip_domains: []              # domains the crawler never visits
+
+  obey_robots: true             # crawled pages: skip what a site's robots.txt disallows
+
+  # Optional small model that classifies and expands questions. Without it (or while
+  # its host is off) a rule-based classifier is used.
+  # intent_model: {endpoint: local, model: qwen3.5:9b}   # endpoint = a name from models.endpoints.
+  # The model must be named and within models.max_model_gb (or add allow_large: true).
+
+memory:
+  hit_threshold: 0.90           # cosine similarity needed for a recall hit. Measured with
+                                # nomic-embed-text: the highest value with no wrong-answer hit
+  ttl_days: {direct: 365, reference: 30, news: 1, logs: 0, network: 0}   # 0 = never stored
+  default_ttl_days: 7           # for an intent not listed above
+  # Embedding model: an endpoint name from models.endpoints, and a model on it.
+  # With none reachable, entries are stored anyway, an embed job waits on the queue,
+  # and recall falls back to full-text matching.
+  # The model must be named and within models.max_model_gb (or add allow_large: true).
+  embed: {endpoint: local, model: nomic-embed-text}
+  # The model goes to the best healthy server in models.endpoints that has it; endpoint
+  # is the fallback. To keep it on one server: {endpoint: gpu2, model: nomic-embed-text,
+  # pin_endpoint: true}.
+
+sense:
+  retention_days: 30            # events older than this are deleted; 0 = keep
+  vendor_parsers: [unifi]       # vendor parsers applied after the generic one; [] = none
+  allowed_sources: []           # CIDRs allowed to send syslog; empty = anyone who can reach the port
+  # The UDP port is set where the socket is published: TECTUM_SENSE_SYSLOG_PORT (default 5140).
+
+pulse:
+  session_hours: 12             # how long a login lasts
+  cookie_secure: auto           # auto = Secure cookie when the page is served over https
+  refresh_s: 0                  # auto-refresh the Status page; 0 = off
+
+arbiter:
+  # Runs on the model host (docker compose --profile arbiter up -d). It looks at the cards,
+  # the model server and, if set, an image-generation queue, and grants leases so that
+  # Tectum waits its turn and can say why. Everything it reads is read-only.
+  endpoint: local               # the model server to watch: a name from models.endpoints
+  nvidia_smi: nvidia-smi        # program that reports the cards; "" = do not look
+  lease_ttl_s: 45               # a lease or a place in line not renewed for this long is gone
+  exclusive_tolerance_gb: 4     # VRAM held by things it cannot name (a desktop) that does not
+                                # stand in the way of a lease on the whole host
+  comfyui:
+    url: ""                     # a ComfyUI-style service on the same host; "" = not watched
+    # A running job is never interrupted. When a lease needs the VRAM the idle service
+    # holds, the arbiter can stop the service and start it again afterwards, but only if
+    # BOTH commands are set (no shell; they run where the arbiter runs). Empty = it waits.
+    stop_command: ""            # e.g. a service manager's "stop" for the image service
+    # Freed or stopped only when its queue is empty AND its GPU has read 0% utilization
+    # for this long (a card that cannot say never counts as idle).
+    idle_gpu_s: 60
+    start_command: ""           # e.g. the matching "start"
+
+gateway:
+  rate_limit_rpm: 120           # per caller, per target
+  breaker: {threshold: 3, reset_s: 30}
+  call_timeout_s: 60            # the gateway stops waiting for a tool call after this
+  timeouts: {}                  # other limits, per target or per tool, in seconds:
+                                #   {fetch: 120, fetch__fetch_sources: 180}
+  registry_poll_s: 10           # how often the module list is read from core
+  tools_refresh_s: 60
+
+  # Scoped client keys. The key itself lives in the named variable in .env.gateway
+  # (make one with: ./tectum init --gateway-key reader); it reaches only the listed
+  # targets. TECTUM_GATEWAY_KEY reaches all.
+  keys: []                      # - {label: reader, key_env: GATEWAY_KEY_READER, namespaces: [fetch, memory]}
+                                # add allow_large: true to a key that may ask for models above the size cap
+
+  # Cloudflare Access assertions (Cf-Access-Jwt-Assertion). Off until both are set.
+  access:
+    team_domain: ""             # your Access team domain, without the scheme
+    audience: ""                # the Access application's AUD tag
+    allowed_identities: []      # emails and service-token common names; empty admits nobody
+    namespaces: []              # limit Access callers to these targets; empty = all
+
+  # Targets that are not Tectum modules. Modules appear by themselves. Credentials are
+  # never written here: an entry names the variable that holds one, and the value goes
+  # in .env.gateway (scripts/set-secret NAME). See docs/CONNECTORS.md.
+  external: []
+  #  - name: unifi                       # tools appear as unifi__<tool>
+  #    url: https://host.example:8100/mcp # kind: mcp is the default
+  #    headers_env: {X-API-Key: UNIFI_MCP_KEY}   # a credential needs https (or allow_insecure: true)
+  #  - name: search
+  #    kind: rest
+  #    url: http://search.example:8080
+  #    tools:
+  #      - name: query
+  #        path: /search
+  #        params: {q: "{query}", format: json}
+  #        args: {query: {type: string}}
+  #  - name: inventory
+  #    kind: openapi
+  #    spec_url: http://inventory.example/openapi.json
+  #  - name: nas
+  #    kind: ssh
+  #    host: nas.example
+  #    user: operator
+  #    key_file: /run/secrets/nas_key
+  #    known_hosts: /run/secrets/known_hosts
+  #    allowed_commands: ["docker ps( -a)?", "df -h", "uptime"]
+  #  - name: network                     # an MCP server behind a reverse proxy that routes by host name
+  #    url: http://proxy.example/mcp
+  #    static_headers: {Host: network-mcp.example}
+  #    # deny_tools: ["*restart*"]       # optional, default empty: every tool is offered,
+  #    #                                 # write tools included (docs/LAN.md); or allow_tools: [...]
+  #  - name: nas                         # Synology DSM: read-only File Station tools
+  #    kind: synology
+  #    url: https://nas.example:5001     # https only; plain http needs allow_insecure: true
+  #    username_env: SYNOLOGY_NAS_USER
+  #    password_env: SYNOLOGY_NAS_PASSWORD
+  #    tls_fingerprint: sha256:3F:A2:... # for a certificate the system does not trust; or
+  #                                      # ca_file: /path/ca.pem. See docs/CONNECTORS.md
+  #  - name: home                        # Home Assistant: list states, get state
+  #    kind: homeassistant
+  #    url: https://homeassistant.example:8123
+  #    token_env: TECTUM_HA_TOKEN
+  #    # allow_insecure: true            # only if it has no https: the token then goes in clear
+  #    service_domains: []               # e.g. [light, switch]; empty = no service calls

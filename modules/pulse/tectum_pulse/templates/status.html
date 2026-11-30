@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% from "_macros.html" import unavailable, badge %}
+{% block title %}Status{% endblock %}
+{% block main %}
+<h1>Status</h1>
+{% if not registry.ok %}
+  {{ unavailable(registry, "The module registry is") }}
+  <p class="hint">Core holds the registry. While core cannot be reached, nothing else can be shown either.</p>
+{% else %}
+<ul class="tiles">
+  <li><b>{{ modules|length }}</b> modules</li>
+  <li class="up"><b>{{ counts.up }}</b> up</li>
+  <li class="degraded"><b>{{ counts.degraded }}</b> degraded</li>
+  <li class="unhealthy"><b>{{ counts.unhealthy }}</b> unhealthy</li>
+  <li class="down"><b>{{ counts.down }}</b> down</li>
+  {% if counts.replaced %}<li title="Instances that stopped and whose place a newer instance has taken"><b>{{ counts.replaced }}</b> replaced</li>{% endif %}
+</ul>
+{% if counts.replaced %}<p class="toggle">{% if show_replaced %}<a href="/status" id="replaced-toggle">hide replaced ({{ counts.replaced }})</a>{% else %}<a href="/status?replaced=show" id="replaced-toggle">show replaced ({{ counts.replaced }})</a>{% endif %} <span class="hint">Stopped instances whose place a newer instance has taken.</span></p>{% endif %}
+{% if persisted is sameas false %}<p class="notice bad">Core cannot reach its database: the registry is in memory only.</p>{% endif %}
+{% if not modules %}<p class="empty">No module has registered yet.</p>{% endif %}
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Module</th><th>Instance</th><th>Status</th><th>Degraded because</th><th>Version</th><th>Address</th><th>Last seen</th></tr></thead>
+  <tbody>
+  {% for name, instances in modules.items() %}{% for s in instances %}
+  <tr{% if s.status == "replaced" %} class="faded"{% endif %}>
+    {% if loop.first %}<th scope="rowgroup" rowspan="{{ instances|length }}">{{ name }}</th>{% endif %}
+    <td><code>{{ s.instance }}</code>{% if s.health.role %} <span class="tag">{{ s.health.role }}</span>{% endif %}</td>
+    <td>{{ badge(s.status) }}</td>
+    <td>{% for reason in s.health.degraded or [] %}<span class="tag warn">{{ reason }}</span> {% else %}{% if s.health.ok is sameas false %}<span class="tag warn">reports not ok</span>{% else %}<span class="muted">-</span>{% endif %}{% endfor %}{% if s.health.model_access is sameas false %}<span class="tag warn">no model access</span>{% endif %}</td>
+    <td>{{ s.version }}</td>
+    <td>{% if s.url %}<code>{{ s.url }}</code>{% else %}<span class="muted">worker, no port</span>{% endif %}</td>
+    <td title="{{ s.last_seen|when }}">{{ s.age_s|ago if s.age_s is not none else s.last_seen|ago }}</td>
+  </tr>
+  {% endfor %}{% endfor %}
+  </tbody>
+</table>
+</div>
+<h2>Other endpoints</h2>
+{% if endpoints %}
+<p class="hint">Ports a module declares that do not speak HTTP. Pulse lists them; it does not probe them.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Module</th><th>Instance</th><th>Endpoint</th><th>Protocol</th><th>Address</th><th>Note</th><th>Instance status</th></tr></thead>
+  <tbody>
+  {% for e in endpoints %}
+  <tr><td>{{ e.module }}</td><td><code>{{ e.instance }}</code></td><td>{{ e.name or "-" }}</td><td>{% if e.protocol %}<span class="tag">{{ e.protocol }}</span>{% else %}<span class="muted">-</span>{% endif %}</td><td>{% if e.address %}<code>{{ e.address }}</code>{% else %}<span class="muted">-</span>{% endif %}</td><td>{{ e.note }}</td><td>{{ badge(e.status) }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}<p class="empty">No module declares an endpoint other than its HTTP port.</p>{% endif %}
+{% endif %}
+{% endblock %}

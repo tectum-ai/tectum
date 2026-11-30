@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tectum-core"
+version = "0.1.0"
+description = "Tectum core: service registry, config API, token issuing, migrations"
+requires-python = ">=3.11"
+license = "MIT"
+dependencies = [
+    "tectum-common",
+    "psycopg[binary]>=3.2",
+    "pyyaml>=6",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8", "pytest-asyncio>=0.24"]
+
+[tool.setuptools]
+packages = ["tectum_core"]

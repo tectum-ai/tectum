@@ -1,0 +1,16 @@
+[Unit]
+Description=Tectum host control (status, stop, start of one unit; journal of a few)
+Requires=tectum-hostctl.socket
+After=tectum-hostctl.socket
+
+[Service]
+EnvironmentFile=/etc/tectum/model-host.env
+Environment=HOSTCTL_UNIT=comfyui.service "HOSTCTL_JOURNAL_UNITS=comfyui ollama"
+ExecStart=/usr/bin/python3 /usr/local/lib/tectum-model-host/hostctl.py
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectHome=read-only
+PrivateTmp=yes
+MemoryMax=128M
+SyslogIdentifier=tectum-hostctl

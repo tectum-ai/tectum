@@ -1,0 +1,29 @@
+.env
+.env.*
+# The secrets themselves (.env and .env.gateway in the checkout are links into it).
+secrets/
+!.env.example
+# Sealed with SOPS (./tectum secrets seal): no plain values, may be committed.
+!.env.sops
+!.env.gateway.sops
+tectum.yaml
+_ref/
+*.swp
+*.swo
+__pycache__/
+.venv/
+*.pyc
+.pytest_cache/
+data/
+.reports/
+*.egg-info/
+.site-terms
+CLAUDE.local.md
+# Site-specific companions of public docs (real hostnames, addresses, unit names).
+docs/*.local.md
+# Local bias label files for fetch.bias_labels (site-specific).
+config/*.json
+# Build output (setuptools/uv)
+build/
+# Shipped package data (the bias label table), not runtime data.
+!modules/fetch/tectum_fetch/data/

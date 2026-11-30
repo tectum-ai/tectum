@@ -1,0 +1,18 @@
+{# A panel whose backing service gave no data. A busy answer (the module is waiting
+   for the model host) is drawn as queued, with its place in line; it is not an error. #}
+{% macro unavailable(result, what) %}
+{% if result.busy %}
+<div class="waiting" role="status">
+  <strong>{{ result.busy|busy_line("Queued") }}.</strong>
+  <span>{{ result.busy|busy_reason }}</span>
+  {% if result.busy.run_id %}<span class="muted">Run {{ result.busy.run_id }}.</span>{% endif %}
+</div>
+{% else %}
+<div class="unavailable" role="status">
+  <strong>{{ what }} unavailable.</strong>
+  <span>{{ result.error or "No answer." }}</span>
+</div>
+{% endif %}
+{% endmacro %}
+
+{% macro badge(status) %}<span class="badge {{ status }}">{{ status }}</span>{% endmacro %}

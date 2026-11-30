@@ -1,0 +1,13 @@
+[Unit]
+Description=Tectum network watchdog (one check)
+Documentation=file:///usr/local/lib/tectum-model-host/README.md
+After=network.target NetworkManager.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/tectum/model-host.env
+ExecStart=/usr/bin/python3 /usr/local/lib/tectum-model-host/netwatch.py
+StateDirectory=tectum-netwatch
+StateDirectoryMode=0755
+TimeoutStartSec=50
+SyslogIdentifier=tectum-netwatch

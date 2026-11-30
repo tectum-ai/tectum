@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+{% if refresh %}<meta http-equiv="refresh" content="{{ refresh }}">{% endif %}
+<title>{% block title %}Tectum{% endblock %} · Tectum Pulse</title>
+<link rel="stylesheet" href="/static/pulse.css">
+<script src="/static/pulse.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="/">Tectum <span>Pulse</span></a>
+  {% if session %}
+  <nav aria-label="Pages">
+    {% for slug, label in nav %}<a href="/{{ slug }}"{% if path == "/" ~ slug or path.startswith("/" ~ slug ~ "/") %} aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
+  </nav>
+  {% endif %}
+  <div class="tools">
+    <button type="button" id="theme-toggle" class="quiet" aria-label="Switch between light and dark">Theme</button>
+    {% if session %}
+    <span class="role" title="{{ 'Master key: full access' if session.can_write else 'Scoped key: read-only' }}">{{ "admin" if session.can_write else "read-only" }}</span>
+    <form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit" class="quiet">Log out</button></form>
+    {% endif %}
+  </div>
+</header>
+{% if host_busy %}<p class="host-busy" role="status"><a href="/gpu">{{ host_busy }}</a></p>{% endif %}
+<main>
+{% if notice %}<p class="notice {{ notice[0] }}" role="status">{{ notice[1] }}</p>{% endif %}
+{% block main %}{% endblock %}
+</main>
+<footer>Tectum Pulse {{ version }}</footer>
+</body>
+</html>

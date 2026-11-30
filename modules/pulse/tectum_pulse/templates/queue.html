@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% from "_macros.html" import unavailable %}
+{% block title %}Queue{% endblock %}
+{% block main %}
+<h1>Queue</h1>
+{% if not summary.ok %}
+{{ unavailable(summary, "Job counts are") }}
+<p class="hint">Jobs live in core's database, which only core reads. Pulse does not go around core to look. This page fills in once core serves job counts.</p>
+{% else %}
+{% if waiting_gpu %}<p class="notice warn" role="status"><strong>{{ waiting_gpu|num }} GPU job{{ "s" if waiting_gpu != 1 }} waiting.</strong> They run when a worker with model access is up (see Status).</p>{% endif %}
+{% if not kinds %}<p class="empty">The queue is empty.</p>{% else %}
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Kind</th><th>Needs</th>{% for s in states %}<th class="n">{{ s|capitalize }}</th>{% endfor %}</tr></thead>
+  <tbody>
+  {% for (kind, capability), counts in kinds.items() %}
+  <tr{% if capability == "gpu" and counts.get("queued") %} class="callout"{% endif %}>
+    <td><code>{{ kind }}</code></td><td><span class="tag{% if capability == 'gpu' %} warn{% endif %}">{{ capability }}</span></td>
+    {% for s in states %}<td class="n">{{ counts.get(s, 0)|num }}</td>{% endfor %}
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endif %}{% endif %}
+{% endblock %}
