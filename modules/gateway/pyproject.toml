@@ -10,7 +10,7 @@ requires-python = ">=3.11"
 license = "MIT"
 dependencies = [
     "tectum-common",
-    "mcp>=1.12,<2",
+    "mcp>=1.12,<3",
     "pyjwt[crypto]>=2.8",
     "asyncssh>=2.14",
 ]
